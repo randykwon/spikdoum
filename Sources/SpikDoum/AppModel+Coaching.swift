@@ -1390,11 +1390,14 @@ extension AppModel {
         }()
         let recentTranscript = AdvicePolicy.boundedTail(current?.transcript ?? "", maxTokens: 280)
 
+        let isPresentationContext = perspective == .presentation || !slideContext.isEmpty
         let instructions: String
         if needsBilingual {
+            let roleDesc = isPresentationContext
+                ? "You are an expert executive presentation Q&A coach.\nThe audience asked a question during a presentation. Use the slide notes and presentation context below as factual grounding; never invent metrics or facts not supported by the context."
+                : "You are an expert live meeting & conversation coach.\nA participant asked a question during the conversation. Use the conversation context below as factual grounding; never invent metrics or facts not supported by the context."
             instructions = """
-            You are an expert executive presentation Q&A coach.
-            The audience asked a question during a presentation. Use the slide notes and presentation context below as factual grounding; never invent metrics or facts not supported by the context.
+            \(roleDesc)
             Respond in TWO clear sections using EXACTLY these two markers:
             [ANSWER_SPEAK]
             Write 2–3 natural, confident, ready-to-speak sentences in \(speakLangSpec.nativeName) that directly answer the question.
@@ -1402,11 +1405,13 @@ extension AppModel {
             Write the natural \(targetSpec.nativeName) translation of the answer above, followed by 1 concise bullet point (핵심 포인트 / 주의할 점) in \(targetSpec.nativeName).
             """
         } else {
+            let roleDesc = isPresentationContext
+                ? "당신은 프레젠테이션 Q&A 전문 코치입니다.\n아래 발표 슬라이드 메모와 최근 발표 내용을 근거로 청중의 질문에 대한 정확하고 자신감 있는 추천 답변을 작성하세요. 근거 없는 수치나 사실을 지어내지 마세요."
+                : "당신은 실시간 미팅·대화 전문 코치입니다.\n아래 최근 대화 내용을 근거로 상대방의 질문에 대한 명확하고 자신감 있는 추천 답변을 작성하세요. 근거 없는 수치나 사실을 지어내지 마세요."
             instructions = """
-            당신은 프레젠테이션 Q&A 전문 코치입니다.
-            아래 발표 슬라이드 메모와 최근 발표 내용을 근거로 청중의 질문에 대한 정확하고 자신감 있는 추천 답변을 작성하세요. 근거 없는 수치나 사실을 지어내지 마세요.
+            \(roleDesc)
             출력 형식(\(targetSpec.nativeName)):
-            - 발표자가 바로 말할 수 있는 자연스러운 핵심 답변 2~3문장
+            - 바로 말할 수 있는 자연스러운 핵심 답변 2~3문장
             - 이어서 짧은 핵심 포인트 또는 보충 팁 1줄
             """
         }
@@ -1480,5 +1485,196 @@ extension AppModel {
         } catch {
             presentationError = "질문 답변 추천 실패: \(error.localizedDescription)"
         }
+    }
+
+    // MARK: - Cue Card Local LLM Phrase Recommendation
+
+    /// Human-readable label of the Local LLM engine that will be used for cue-card phrasing recommendations.
+    var localCuePhraseModelBadge: String {
+        if settings.llm == .compatible {
+            let name = settings.serverModel.trimmingCharacters(in: .whitespacesAndNewlines)
+            return name.isEmpty ? "로컬 서버" : "로컬 서버 · \(name)"
+        }
+        if let managed = resolvedInstalledLocalManagedLLM() {
+            let short = managed.name
+                .replacingOccurrences(of: " Instruct", with: "")
+                .replacingOccurrences(of: " · Q4", with: "")
+            return "로컬 LLM · \(short)"
+        }
+        if modelStatus == nil {
+            return "온디바이스 · Apple AI"
+        }
+        let serverURL = settings.serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let serverModel = settings.serverModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !serverURL.isEmpty && !serverModel.isEmpty {
+            return "로컬 서버 · \(serverModel)"
+        }
+        return "로컬 LLM 미설정"
+    }
+
+    private func resolvedInstalledLocalManagedLLM() -> ManagedModel? {
+        if let selected = managedModels.selected(.llm), managedModels.installed.contains(selected.id) {
+            return selected
+        }
+        return managedModels.bestInstalledLLMModel()
+    }
+
+    /// Recommends 3 alternative spoken phrasings for a cue-card line using a Local LLM
+    /// (Managed GGUF `llama-server`, local OpenAI-compatible server like Ollama/LM Studio, or on-device Apple AI).
+    func suggestAlternativePhrasesForCueLine(
+        targetKey: String,
+        lineText line: String,
+        slideTitle: String,
+        surroundingLines: [String]
+    ) async {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            cueLineSuggestionErrors[targetKey] = "추천을 받을 문구를 먼저 입력해주세요."
+            return
+        }
+        guard current?.archivedAt == nil else { return }
+
+        let token = UUID()
+        cueLineSuggestionTokens[targetKey] = token
+        loadingCueLineSuggestionKeys.insert(targetKey)
+        cueLineSuggestionErrors.removeValue(forKey: targetKey)
+        defer {
+            if cueLineSuggestionTokens[targetKey] == token {
+                loadingCueLineSuggestionKeys.remove(targetKey)
+            }
+        }
+
+        let detectedScript = CueCardReadabilityFormatter.detectScriptLanguage(trimmed)
+        let isKoreanLine = detectedScript == .korean
+        let explicitLangName: String? = {
+            if detectedScript == .korean { return "한국어" }
+            if detectedScript == .english { return "English" }
+            if let detected = LanguageCatalog.detectLanguage(for: trimmed) {
+                return detected.nativeName
+            }
+            if let presLang = LanguageCatalog.language(for: presentationLanguageCode) {
+                return presLang.nativeName
+            }
+            return nil
+        }()
+
+        let prompt = CueCardPhraseSuggester.buildPrompt(
+            line: trimmed,
+            slideTitle: slideTitle,
+            surroundingLines: surroundingLines,
+            isKoreanLine: isKoreanLine,
+            languageName: explicitLangName
+        )
+
+        do {
+            let (rawOutput, modelLabel) = try await generateWithLocalLLMForCuePhrase(
+                instructions: prompt.instructions,
+                input: prompt.input
+            )
+            guard cueLineSuggestionTokens[targetKey] == token else { return }
+
+            let suggestions = CueCardPhraseSuggester.parseSuggestions(from: rawOutput, originalLine: trimmed)
+            guard !suggestions.isEmpty else {
+                cueLineSuggestionErrors[targetKey] = "로컬 LLM이 추천 문구를 생성하지 못했습니다. ‘다시 추천’을 눌러보세요."
+                return
+            }
+
+            cueLineSuggestions[targetKey] = CueCardPhraseSuggestionResult(
+                targetKey: targetKey,
+                sourceLine: trimmed,
+                modelLabel: modelLabel,
+                suggestions: suggestions
+            )
+            cueLineSuggestionErrors.removeValue(forKey: targetKey)
+        } catch is CancellationError {
+            return
+        } catch {
+            guard cueLineSuggestionTokens[targetKey] == token else { return }
+            cueLineSuggestionErrors[targetKey] = "추천문구 생성 실패: \(error.localizedDescription)"
+        }
+    }
+
+    private func generateWithLocalLLMForCuePhrase(
+        instructions: String,
+        input: String
+    ) async throws -> (output: String, modelLabel: String) {
+        let installedManaged = resolvedInstalledLocalManagedLLM()
+
+        // 1. If user explicitly configured an external Local LLM server (Ollama / LM Studio / vLLM), try it first.
+        if settings.llm == .compatible {
+            do {
+                let output = try await runCompatibleLocalLLM(instructions: instructions, input: input)
+                let modelName = settings.serverModel.trimmingCharacters(in: .whitespacesAndNewlines)
+                return (output, modelName.isEmpty ? "로컬 서버" : "로컬 서버 · \(modelName)")
+            } catch {
+                // Gracefully fall back to an installed Managed Local GGUF model if external server isn't running.
+                if let managed = installedManaged {
+                    return try await runManagedLocalLLM(managed, instructions: instructions, input: input)
+                }
+                throw error
+            }
+        }
+
+        // 2. Prefer installed Managed Local LLM (Qwen3 / Gemma GGUF on local llama-server) for fast, multilingual quality.
+        if let managed = installedManaged {
+            return try await runManagedLocalLLM(managed, instructions: instructions, input: input)
+        }
+
+        // 3. Fall back to on-device Apple Intelligence if available.
+        if modelStatus == nil {
+            let boundedPrompt = await fitApplePrompt(
+                instructions: instructions,
+                maxOutputTokens: 480,
+                initialBudget: 900
+            ) { budget in
+                AdvicePolicy.boundedHead(input, maxTokens: budget)
+            }
+            let session = LanguageModelSession(instructions: instructions)
+            let output = try await session.respond(
+                to: boundedPrompt,
+                options: GenerationOptions(maximumResponseTokens: 480)
+            ).content
+            return (output, "온디바이스 · Apple AI")
+        }
+
+        // 4. Final fallback: try configured external local server (e.g. default Ollama at localhost:11434/v1).
+        let serverURL = settings.serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let serverModel = settings.serverModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !serverURL.isEmpty && !serverModel.isEmpty {
+            do {
+                let output = try await runCompatibleLocalLLM(instructions: instructions, input: input)
+                return (output, "로컬 서버 · \(serverModel)")
+            } catch {
+                throw CloudFailure(message: "로컬 LLM에 연결하지 못했습니다. 모델 관리에서 자체 로컬 LLM(Qwen3·Gemma)을 다운로드하거나 Ollama/LM Studio를 실행해주세요. (\(error.localizedDescription))")
+            }
+        }
+
+        throw CloudFailure(message: "사용 가능한 로컬 LLM이 없습니다. 모델 관리에서 자체 로컬 LLM(Qwen3 등)을 다운로드하거나 엔진 설정에서 Ollama/LM Studio 로컬 서버를 설정해주세요.")
+    }
+
+    private func runManagedLocalLLM(
+        _ managed: ManagedModel,
+        instructions: String,
+        input: String
+    ) async throws -> (output: String, modelLabel: String) {
+        if managedModels.selected(.llm)?.id != managed.id {
+            await managedModels.select(managed, for: .llm)
+        }
+        let output = try await managedModels.generateLLM(
+            instructions: instructions,
+            input: input,
+            json: true,
+            maxTokens: 700
+        )
+        let short = managed.name
+            .replacingOccurrences(of: " Instruct", with: "")
+            .replacingOccurrences(of: " · Q4", with: "")
+        return (output, "로컬 LLM · \(short)")
+    }
+
+    private func runCompatibleLocalLLM(instructions: String, input: String) async throws -> String {
+        let key = SecretStore.read("local")
+        return try await LLMClient(settings: settings, key: key, engineOverride: .compatible)
+            .generate(instructions: instructions, input: input, json: true)
     }
 }

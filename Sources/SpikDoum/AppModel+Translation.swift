@@ -225,6 +225,7 @@ extension AppModel {
                 self.conversations[index].translations?.append(entry)
                 if self.conversations[index].presentation != nil {
                     self.backfillQuestionNoteTranslation(entry, at: index)
+                    self.syncPresentationCueCardCoverage(at: index)
                 }
                 if self.conversations[index].screenCaptures != nil {
                     self.backfillLearningCaptureTranslation(entry, at: index)

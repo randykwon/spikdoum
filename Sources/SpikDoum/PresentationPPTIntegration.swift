@@ -7,6 +7,7 @@ struct ImportedPPTSlide: Equatable, Sendable {
     var title: String
     var bullets: [String]
     var speakerNotes: [String]
+    var hasExplicitTitle: Bool = false
 }
 
 enum PPTXSlideImporter {
@@ -37,48 +38,295 @@ enum PPTXSlideImporter {
 
     static func importPPTX(from url: URL) throws -> [ImportedPPTSlide] {
         let entries = try listZipEntries(at: url)
-        let slideNumbers = entries.compactMap { entry -> Int? in
-            guard entry.hasPrefix("ppt/slides/slide"), entry.hasSuffix(".xml") else { return nil }
-            let middle = entry.dropFirst("ppt/slides/slide".count).dropLast(".xml".count)
-            return Int(middle)
-        }.sorted()
-
-        guard !slideNumbers.isEmpty else { throw ImportError.noSlidesFound }
-
         let entrySet = Set(entries)
+
+        let presentationXML = entrySet.contains("ppt/presentation.xml")
+            ? (try? readZipEntry("ppt/presentation.xml", from: url))
+            : nil
+        let presentationRelsXML = entrySet.contains("ppt/_rels/presentation.xml.rels")
+            ? (try? readZipEntry("ppt/_rels/presentation.xml.rels", from: url))
+            : nil
+
+        let orderedSlidePaths = orderedSlideEntries(
+            from: entries,
+            presentationXML: presentationXML,
+            presentationRelsXML: presentationRelsXML
+        )
+        guard !orderedSlidePaths.isEmpty else { throw ImportError.noSlidesFound }
+
         var imported: [ImportedPPTSlide] = []
-        for num in slideNumbers {
-            let slideEntry = "ppt/slides/slide\(num).xml"
+        for (idx, slideEntry) in orderedSlidePaths.enumerated() {
+            let displayNumber = idx + 1
             let slideData = try readZipEntry(slideEntry, from: url)
-            let slideParagraphs = parseDrawingMLParagraphs(slideData)
-                .filter { !isStandaloneSlideNumber($0, slideNumber: num) }
+            let extracted = parseSlideTitleAndBullets(slideData, slideNumber: displayNumber)
 
-            let title = slideParagraphs.first ?? "슬라이드 \(num)"
-            let bullets = Array(slideParagraphs.dropFirst())
+            let title = extracted.title ?? "슬라이드 \(displayNumber)"
+            let bullets = extracted.bullets
 
+            let slideFilename = URL(fileURLWithPath: slideEntry).lastPathComponent
+            let relsEntry = "ppt/slides/_rels/\(slideFilename).rels"
             var notes: [String] = []
-            let relsEntry = "ppt/slides/_rels/slide\(num).xml.rels"
             var resolvedNoteEntry: String? = nil
             if entrySet.contains(relsEntry), let relsData = try? readZipEntry(relsEntry, from: url) {
                 resolvedNoteEntry = parseNotesTarget(fromRels: relsData)
             }
             if resolvedNoteEntry == nil {
-                let fallback = "ppt/notesSlides/notesSlide\(num).xml"
+                let rawPartNum = slideFilename
+                    .replacingOccurrences(of: "slide", with: "")
+                    .replacingOccurrences(of: ".xml", with: "")
+                let fallback = "ppt/notesSlides/notesSlide\(rawPartNum).xml"
                 if entrySet.contains(fallback) { resolvedNoteEntry = fallback }
             }
             if let noteEntry = resolvedNoteEntry, let noteData = try? readZipEntry(noteEntry, from: url) {
                 notes = parseDrawingMLParagraphs(noteData)
-                    .filter { !isStandaloneSlideNumber($0, slideNumber: num) }
+                    .filter { !isStandaloneSlideNumber($0, slideNumber: displayNumber) }
             }
 
             imported.append(ImportedPPTSlide(
-                number: num,
+                number: displayNumber,
                 title: String(title.prefix(80)),
                 bullets: bullets,
-                speakerNotes: notes
+                speakerNotes: notes,
+                hasExplicitTitle: extracted.hasExplicitTitle
             ))
         }
         return imported
+    }
+
+    /// Resolves the true PowerPoint slide order from `ppt/presentation.xml` (`<p:sldIdLst>`)
+    /// and `ppt/_rels/presentation.xml.rels`, because internal `slideN.xml` filenames do not
+    /// reflect display order after slides are moved, inserted, or deleted.
+    static func orderedSlideEntries(
+        from entries: [String],
+        presentationXML: Data?,
+        presentationRelsXML: Data?
+    ) -> [String] {
+        let entrySet = Set(entries)
+
+        if let presData = presentationXML, let relsData = presentationRelsXML {
+            let relMap = parsePresentationRelationships(relsData)
+            let relIDs = parsePresentationSlideRelIDs(presData)
+            var resolved: [String] = []
+            var seen = Set<String>()
+            for rid in relIDs {
+                if let path = relMap[rid], entrySet.contains(path), !seen.contains(path) {
+                    resolved.append(path)
+                    seen.insert(path)
+                }
+            }
+            if !resolved.isEmpty {
+                return resolved
+            }
+        }
+
+        // Fallback to numeric `ppt/slides/slideN.xml` ordering if presentation.xml is unavailable.
+        let numbered: [(Int, String)] = entries.compactMap { entry in
+            guard entry.hasPrefix("ppt/slides/slide"), entry.hasSuffix(".xml") else { return nil }
+            let middle = entry.dropFirst("ppt/slides/slide".count).dropLast(".xml".count)
+            guard let num = Int(middle) else { return nil }
+            return (num, entry)
+        }.sorted { $0.0 < $1.0 }
+        return numbered.map(\.1)
+    }
+
+    static func parsePresentationRelationships(_ xmlData: Data) -> [String: String] {
+        final class PresRelsDelegate: NSObject, XMLParserDelegate {
+            var map: [String: String] = [:]
+            func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
+                let local = elementName.split(separator: ":").last.map(String.init) ?? elementName
+                guard local == "Relationship",
+                      let id = attributeDict["Id"],
+                      let rawTarget = attributeDict["Target"] else { return }
+                let trimmed = rawTarget.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                let normalized: String
+                if trimmed.hasPrefix("ppt/") {
+                    normalized = trimmed
+                } else if trimmed.hasPrefix("../") {
+                    normalized = "ppt/" + trimmed.dropFirst(3)
+                } else {
+                    normalized = "ppt/\(trimmed)"
+                }
+                map[id] = normalized
+            }
+        }
+        let delegate = PresRelsDelegate()
+        let parser = XMLParser(data: xmlData)
+        parser.delegate = delegate
+        parser.parse()
+        return delegate.map
+    }
+
+    static func parsePresentationSlideRelIDs(_ xmlData: Data) -> [String] {
+        final class SlideListDelegate: NSObject, XMLParserDelegate {
+            var relIDs: [String] = []
+            func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
+                let local = elementName.split(separator: ":").last.map(String.init) ?? elementName
+                guard local == "sldId" else { return }
+                if let rid = attributeDict["r:id"] ?? attributeDict.first(where: { $0.key.hasSuffix(":id") })?.value,
+                   !rid.isEmpty {
+                    relIDs.append(rid)
+                }
+            }
+        }
+        let delegate = SlideListDelegate()
+        let parser = XMLParser(data: xmlData)
+        parser.delegate = delegate
+        parser.parse()
+        return delegate.relIDs
+    }
+
+    /// Structurally parses OOXML `<p:sp>` shapes to extract the actual slide title
+    /// (prioritizing `<p:ph type="title"/>` / `ctrTitle`, then largest-font heading shape,
+    /// while ignoring slide numbers, footers, dates, and tiny labels) and remaining bullets.
+    static func parseSlideTitleAndBullets(
+        _ xmlData: Data,
+        slideNumber: Int
+    ) -> (title: String?, bullets: [String], hasExplicitTitle: Bool) {
+        struct ParsedShape {
+            var placeholderType: String? = nil
+            var maxFontSize: Int = 0
+            var yOffset: Int64 = Int64.max
+            var paragraphs: [String] = []
+        }
+
+        final class ShapeXMLDelegate: NSObject, XMLParserDelegate {
+            var shapes: [ParsedShape] = []
+            private var currentShape: ParsedShape? = nil
+            private var currentParagraph = ""
+            private var insideParagraph = false
+            private var insideTextRun = false
+            private var insideTransform = false
+
+            func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
+                let local = elementName.split(separator: ":").last.map(String.init) ?? elementName
+                if local == "sp" {
+                    currentShape = ParsedShape()
+                } else if local == "ph", currentShape != nil {
+                    // OOXML omits `type` on some title/body placeholders; capture explicit type when present.
+                    if let phType = attributeDict["type"] {
+                        currentShape?.placeholderType = phType.lowercased()
+                    } else if attributeDict["idx"] == nil {
+                        // A `<p:ph/>` with neither `type` nor `idx` in PowerPoint is the primary title placeholder.
+                        currentShape?.placeholderType = "title"
+                    }
+                } else if local == "xfrm", currentShape != nil {
+                    insideTransform = true
+                } else if local == "off", insideTransform, currentShape != nil {
+                    if let yStr = attributeDict["y"], let y = Int64(yStr) {
+                        let prev = currentShape?.yOffset ?? Int64.max
+                        currentShape?.yOffset = min(prev, y)
+                    }
+                } else if (local == "rPr" || local == "defRPr" || local == "endParaRPr"), currentShape != nil {
+                    if let szStr = attributeDict["sz"], let sz = Int(szStr) {
+                        let prev = currentShape?.maxFontSize ?? 0
+                        currentShape?.maxFontSize = max(prev, sz)
+                    }
+                } else if local == "p" {
+                    insideParagraph = true
+                    currentParagraph = ""
+                } else if local == "t" && insideParagraph {
+                    insideTextRun = true
+                } else if local == "br" && insideParagraph {
+                    currentParagraph += " "
+                }
+            }
+
+            func parser(_ parser: XMLParser, foundCharacters string: String) {
+                if insideTextRun {
+                    currentParagraph += string
+                }
+            }
+
+            func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
+                let local = elementName.split(separator: ":").last.map(String.init) ?? elementName
+                if local == "t" {
+                    insideTextRun = false
+                } else if local == "p" {
+                    let cleaned = currentParagraph
+                        .components(separatedBy: .whitespacesAndNewlines)
+                        .filter { !$0.isEmpty }
+                        .joined(separator: " ")
+                    if !cleaned.isEmpty {
+                        if currentShape != nil {
+                            currentShape?.paragraphs.append(cleaned)
+                        } else {
+                            // Fallback for text outside `<p:sp>` (e.g., table cells `<a:tc>`).
+                            var loose = ParsedShape()
+                            loose.paragraphs = [cleaned]
+                            shapes.append(loose)
+                        }
+                    }
+                    insideParagraph = false
+                    currentParagraph = ""
+                } else if local == "xfrm" {
+                    insideTransform = false
+                } else if local == "sp" {
+                    if let finished = currentShape, !finished.paragraphs.isEmpty {
+                        shapes.append(finished)
+                    }
+                    currentShape = nil
+                }
+            }
+        }
+
+        let delegate = ShapeXMLDelegate()
+        let parser = XMLParser(data: xmlData)
+        parser.delegate = delegate
+        parser.parse()
+
+        let ignoredTypes: Set<String> = ["sldnum", "ftr", "dt", "hdr"]
+        let titleTypes: Set<String> = ["title", "ctrtitle"]
+
+        let usableShapes = delegate.shapes.compactMap { shape -> ParsedShape? in
+            if let ph = shape.placeholderType, ignoredTypes.contains(ph) { return nil }
+            let filtered = shape.paragraphs.filter { !isStandaloneSlideNumber($0, slideNumber: slideNumber) }
+            guard !filtered.isEmpty else { return nil }
+            var copy = shape
+            copy.paragraphs = filtered
+            return copy
+        }
+
+        guard !usableShapes.isEmpty else { return (nil, [], false) }
+
+        var chosenIdx: Int? = nil
+        var hasExplicit = false
+
+        // 1. Explicit PowerPoint title / center-title placeholder wins unconditionally.
+        if let idx = usableShapes.firstIndex(where: { shape in
+            guard let ph = shape.placeholderType else { return false }
+            return titleTypes.contains(ph)
+        }) {
+            chosenIdx = idx
+            hasExplicit = true
+        }
+
+        // 2. For custom-textbox slides (no `<p:ph type="title"/>`), pick the largest-font shape
+        //    (breaking ties by top-most vertical position on the slide), avoiding body/subtitle lists if a clear header exists.
+        if chosenIdx == nil {
+            let candidates = usableShapes.enumerated().filter { $0.element.placeholderType != "subtitle" }
+            let pool = candidates.isEmpty ? Array(usableShapes.enumerated()) : candidates
+            if let best = pool.max(by: { lhs, rhs in
+                if lhs.element.maxFontSize != rhs.element.maxFontSize {
+                    return lhs.element.maxFontSize < rhs.element.maxFontSize
+                }
+                if lhs.element.yOffset != rhs.element.yOffset {
+                    return lhs.element.yOffset > rhs.element.yOffset
+                }
+                return lhs.offset > rhs.offset
+            }) {
+                chosenIdx = best.offset
+            }
+        }
+
+        let titleIndex = chosenIdx ?? 0
+        let titleShape = usableShapes[titleIndex]
+        let titleText = titleShape.paragraphs.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var bullets: [String] = []
+        for (idx, shape) in usableShapes.enumerated() where idx != titleIndex {
+            bullets.append(contentsOf: shape.paragraphs)
+        }
+        return (titleText.isEmpty ? nil : titleText, bullets, hasExplicit)
     }
 
     /// Formats imported PowerPoint slides and speaker notes into SpikDoum cue-card Markdown (`# Slide [N분]`).
@@ -377,16 +625,16 @@ private final class AppleScriptExecutor: @unchecked Sendable {
         cacheDir = dir
     }
 
-    func run(_ source: String, timeoutSeconds: TimeInterval = 8.0) async -> Result<String, CloudFailure> {
+    func run(_ source: String, arguments: [String] = [], timeoutSeconds: TimeInterval = 8.0) async -> Result<String, CloudFailure> {
         await withCheckedContinuation { continuation in
             queue.async {
-                let result = self.runSync(source, timeoutSeconds: timeoutSeconds)
+                let result = self.runSync(source, arguments: arguments, timeoutSeconds: timeoutSeconds)
                 continuation.resume(returning: result)
             }
         }
     }
 
-    private func runSync(_ source: String, timeoutSeconds: TimeInterval) -> Result<String, CloudFailure> {
+    private func runSync(_ source: String, arguments: [String], timeoutSeconds: TimeInterval) -> Result<String, CloudFailure> {
         let scriptURL: URL?
         if let existing = compiledPaths[source], FileManager.default.fileExists(atPath: existing.path) {
             scriptURL = existing
@@ -406,8 +654,8 @@ private final class AppleScriptExecutor: @unchecked Sendable {
             }
         }
 
-        let args = scriptURL.map { [$0.path] } ?? ["-e", source]
-        return Self.runProcess(executable: "/usr/bin/osascript", arguments: args, timeoutSeconds: timeoutSeconds)
+        let baseArgs = scriptURL.map { [$0.path] } ?? ["-e", source]
+        return Self.runProcess(executable: "/usr/bin/osascript", arguments: baseArgs + arguments, timeoutSeconds: timeoutSeconds)
     }
 
     private static func runProcess(executable: String, arguments: [String], timeoutSeconds: TimeInterval) -> Result<String, CloudFailure> {
@@ -485,10 +733,16 @@ final class PPTSlideSyncMonitor: ObservableObject {
     @Published private(set) var statusLabel = "PPT 연동 꺼짐"
     @Published private(set) var isSendingCommand = false
     @Published var isImportingNotes = false
+    @Published var isExportingNotes = false
+    @Published var lastNotesPushAt: Date? = nil
+    @Published var lastNotesPushSummary: String? = nil
     @Published var lastControlError: String? = nil
     @Published var autoSyncCueCardsToPPT = true
     @Published var autoImportNotes: Bool = (UserDefaults.standard.object(forKey: "pptAutoImportNotesV1") as? Bool) ?? true {
         didSet { UserDefaults.standard.set(autoImportNotes, forKey: "pptAutoImportNotesV1") }
+    }
+    @Published var autoPushNotesToPPT: Bool = (UserDefaults.standard.object(forKey: "pptAutoPushNotesV1") as? Bool) ?? false {
+        didSet { UserDefaults.standard.set(autoPushNotesToPPT, forKey: "pptAutoPushNotesV1") }
     }
     @Published var slideShowMode: PPTSlideShowMode = PPTSlideShowMode.load() {
         didSet { slideShowMode.save() }
@@ -1097,9 +1351,63 @@ final class PPTSlideSyncMonitor: ObservableObject {
                 repeat with i from 1 to totalCnt
                     set sl to slide i of p
                     set titleText to ""
+                    set hasExplicitTitle to "0"
                     try
-                        set titleText to content of text range of text frame of place holder 1 of sl as string
+                        repeat with sh in shapes of sl
+                            try
+                                if has text frame of sh then
+                                    set phType to placeholder type of placeholder format of sh
+                                    if phType is placeholder type title or phType is placeholder type center title then
+                                        set tf to text frame of sh
+                                        if has text of tf then
+                                            set cand to content of text range of tf as string
+                                            if cand is not "" then
+                                                set titleText to cand
+                                                set hasExplicitTitle to "1"
+                                                exit repeat
+                                            end if
+                                        end if
+                                    end if
+                                end if
+                            end try
+                        end repeat
                     end try
+                    if titleText is "" then
+                        set bestSize to 0
+                        set bestTop to 999999
+                        try
+                            repeat with sh in shapes of sl
+                                try
+                                    if has text frame of sh then
+                                        set tf to text frame of sh
+                                        if has text of tf then
+                                            set cand to content of text range of tf as string
+                                            if cand is not "" and cand is not (i as string) then
+                                                set fSize to 0
+                                                try
+                                                    set fSize to font size of font of text range of tf
+                                                end try
+                                                set sTop to 999999
+                                                try
+                                                    set sTop to top position of sh
+                                                end try
+                                                if fSize > bestSize or (fSize = bestSize and sTop < bestTop) then
+                                                    set bestSize to fSize
+                                                    set bestTop to sTop
+                                                    set titleText to cand
+                                                end if
+                                            end if
+                                        end if
+                                    end if
+                                end try
+                            end repeat
+                        end try
+                    end if
+                    if titleText is "" then
+                        try
+                            set titleText to content of text range of text frame of place holder 1 of sl as string
+                        end try
+                    end if
                     set noteText to ""
                     try
                         set noteText to content of text range of text frame of place holder 2 of notes page of sl as string
@@ -1125,7 +1433,7 @@ final class PPTSlideSyncMonitor: ObservableObject {
                             end repeat
                         end try
                     end try
-                    set outText to outText & "<<<SPIK_SLIDE>>>" & (i as string) & "<<<SPIK_FIELD>>>" & titleText & "<<<SPIK_FIELD>>>" & noteText
+                    set outText to outText & "<<<SPIK_SLIDE>>>" & (i as string) & "<<<SPIK_FIELD>>>" & hasExplicitTitle & "<<<SPIK_TITLE>>>" & titleText & "<<<SPIK_FIELD>>>" & noteText
                 end repeat
                 return outText
             end tell
@@ -1140,14 +1448,16 @@ final class PPTSlideSyncMonitor: ObservableObject {
                 repeat with i from 1 to totalCnt
                     set sl to slide i of doc
                     set titleText to ""
+                    set hasExplicitTitle to "0"
                     try
                         set titleText to object text of default title item of sl as string
+                        if titleText is not "" then set hasExplicitTitle to "1"
                     end try
                     set noteText to ""
                     try
                         set noteText to presenter notes of sl as string
                     end try
-                    set outText to outText & "<<<SPIK_SLIDE>>>" & (i as string) & "<<<SPIK_FIELD>>>" & titleText & "<<<SPIK_FIELD>>>" & noteText
+                    set outText to outText & "<<<SPIK_SLIDE>>>" & (i as string) & "<<<SPIK_FIELD>>>" & hasExplicitTitle & "<<<SPIK_TITLE>>>" & titleText & "<<<SPIK_FIELD>>>" & noteText
                 end repeat
                 return outText
             end tell
@@ -1166,12 +1476,24 @@ final class PPTSlideSyncMonitor: ObservableObject {
                   let number = Int(fields[0].trimmingCharacters(in: .whitespacesAndNewlines)),
                   number >= 1 else { continue }
 
-            let rawTitle = fields[1]
+            let rawTitleField = fields[1]
+            let hasExplicitTitle: Bool
+            let titleSource: String
+            if let markerRange = rawTitleField.range(of: "<<<SPIK_TITLE>>>") {
+                hasExplicitTitle = rawTitleField[..<markerRange.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines) == "1"
+                titleSource = String(rawTitleField[markerRange.upperBound...])
+            } else {
+                hasExplicitTitle = false
+                titleSource = rawTitleField
+            }
+
+            let rawTitle = titleSource
                 .replacingOccurrences(of: "\r\n", with: "\n")
                 .replacingOccurrences(of: "\r", with: "\n")
                 .components(separatedBy: .newlines)
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .first { !$0.isEmpty } ?? ""
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
 
             let noteRaw = fields[2...].joined(separator: "<<<SPIK_FIELD>>>")
                 .replacingOccurrences(of: "\r\n", with: "\n")
@@ -1186,14 +1508,15 @@ final class PPTSlideSyncMonitor: ObservableObject {
                 number: number,
                 title: resolvedTitle,
                 bullets: [],
-                speakerNotes: noteLines
+                speakerNotes: noteLines,
+                hasExplicitTitle: hasExplicitTitle && !rawTitle.isEmpty
             ))
         }
         return slides.sorted { $0.number < $1.number }
     }
 
     /// Merges live presenter notes (including unsaved edits in PowerPoint) onto `.pptx` disk slides
-    /// so we retain accurate custom-textbox slide titles & screen bullets alongside up-to-the-second notes.
+    /// so we retain accurate OOXML slide titles & screen bullets alongside up-to-the-second notes.
     nonisolated static func mergeLiveNotes(baseSlides: [ImportedPPTSlide], liveSlides: [ImportedPPTSlide]) -> [ImportedPPTSlide] {
         guard !liveSlides.isEmpty else { return baseSlides }
         guard !baseSlides.isEmpty else { return liveSlides }
@@ -1201,13 +1524,29 @@ final class PPTSlideSyncMonitor: ObservableObject {
         return liveSlides.map { live in
             guard let base = baseByNumber[live.number] else { return live }
             let genericLiveTitle = live.title == "슬라이드 \(live.number)"
-            let chosenTitle = genericLiveTitle ? base.title : live.title
+            let genericBaseTitle = base.title == "슬라이드 \(base.number)"
+            let chosenTitle: String
+            let chosenExplicit: Bool
+            if live.hasExplicitTitle && !genericLiveTitle {
+                chosenTitle = live.title
+                chosenExplicit = true
+            } else if base.hasExplicitTitle && !genericBaseTitle {
+                chosenTitle = base.title
+                chosenExplicit = true
+            } else if !genericLiveTitle {
+                chosenTitle = live.title
+                chosenExplicit = false
+            } else {
+                chosenTitle = base.title
+                chosenExplicit = base.hasExplicitTitle
+            }
             let chosenNotes = live.speakerNotes.isEmpty ? base.speakerNotes : live.speakerNotes
             return ImportedPPTSlide(
                 number: live.number,
                 title: chosenTitle,
                 bullets: base.bullets,
-                speakerNotes: chosenNotes
+                speakerNotes: chosenNotes,
+                hasExplicitTitle: chosenExplicit
             )
         }
     }
@@ -1271,5 +1610,226 @@ final class PPTSlideSyncMonitor: ObservableObject {
             return .failure(CloudFailure(message: "\(app.rawValue) 메모를 가져오지 못했습니다: \(errMsg)"))
         }
         return .failure(CloudFailure(message: "열려 있는 \(app.rawValue) 발표 자료에서 슬라이드를 찾지 못했습니다."))
+    }
+
+    // MARK: - Live Presenter Notes Write-Back (SpikDoum Cue Cards -> PowerPoint / Keynote)
+
+    struct SlideNoteUpdate: Equatable, Sendable {
+        var slideNumber: Int
+        var noteText: String
+    }
+
+    struct NotesWriteResult: Equatable, Sendable {
+        var appName: String
+        var presentationName: String
+        var updatedCount: Int
+        var totalSlides: Int
+    }
+
+    private nonisolated static let writeSlideDelimiter = "<<<SPIK_WRITE_SLIDE>>>"
+    private nonisolated static let writeBodyDelimiter = "<<<SPIK_WRITE_BODY>>>"
+
+    nonisolated static func serializeNotesWritePayload(_ updates: [SlideNoteUpdate]) -> String {
+        updates
+            .filter { $0.slideNumber >= 1 }
+            .sorted { $0.slideNumber < $1.slideNumber }
+            .map { update in
+                let sanitized = update.noteText
+                    .replacingOccurrences(of: "\r\n", with: "\n")
+                    .replacingOccurrences(of: "\r", with: "\n")
+                    .replacingOccurrences(of: writeSlideDelimiter, with: "")
+                    .replacingOccurrences(of: writeBodyDelimiter, with: "")
+                return "\(update.slideNumber)\(writeBodyDelimiter)\(sanitized)"
+            }
+            .joined(separator: writeSlideDelimiter)
+    }
+
+    nonisolated static func parseNotesWriteOutput(_ raw: String, appName: String) -> NotesWriteResult? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("OK|") else { return nil }
+        let parts = trimmed.components(separatedBy: "|")
+        guard parts.count >= 3,
+              let updated = Int(parts[1].trimmingCharacters(in: .whitespaces)),
+              let total = Int(parts[2].trimmingCharacters(in: .whitespaces)) else { return nil }
+        let deckName = parts.count >= 4 ? parts[3...].joined(separator: "|").trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        return NotesWriteResult(
+            appName: appName,
+            presentationName: deckName,
+            updatedCount: max(0, updated),
+            totalSlides: max(0, total)
+        )
+    }
+
+    nonisolated static func buildNotesWriteScript(for app: PPTProviderApp = .powerPoint) -> String {
+        let helperHandlers = """
+        on splitText(theText, delim)
+            set oldDelims to AppleScript's text item delimiters
+            set AppleScript's text item delimiters to delim
+            set parts to text items of theText
+            set AppleScript's text item delimiters to oldDelims
+            return parts
+        end splitText
+
+        on replaceLinefeeds(theText, replacement)
+            set oldDelims to AppleScript's text item delimiters
+            set AppleScript's text item delimiters to linefeed
+            set parts to text items of theText
+            set AppleScript's text item delimiters to replacement
+            set outText to parts as string
+            set AppleScript's text item delimiters to oldDelims
+            return outText
+        end replaceLinefeeds
+        """
+
+        switch app {
+        case .powerPoint:
+            return """
+            \(helperHandlers)
+
+            on run argv
+                if (count of argv) < 1 then error "NO_PAYLOAD"
+                set payloadPath to item 1 of argv
+                set rawPayload to read (POSIX file payloadPath) as «class utf8»
+                set slideRecords to my splitText(rawPayload, "\(writeSlideDelimiter)")
+                tell application "Microsoft PowerPoint"
+                    if (count of presentations) = 0 then error "NO_DECK"
+                    set p to active presentation
+                    set totalCnt to count of slides of p
+                    set deckName to ""
+                    try
+                        set deckName to name of p as string
+                    end try
+                    set updatedCnt to 0
+                    repeat with rec in slideRecords
+                        set recText to rec as string
+                        if recText is not "" then
+                            set fields to my splitText(recText, "\(writeBodyDelimiter)")
+                            if (count of fields) >= 2 then
+                                set slideNum to (item 1 of fields) as integer
+                                set bodyText to item 2 of fields
+                                if slideNum >= 1 and slideNum <= totalCnt then
+                                    set sl to slide slideNum of p
+                                    set pptNote to my replaceLinefeeds(bodyText, return)
+                                    set didWrite to false
+                                    try
+                                        set content of text range of text frame of place holder 2 of notes page of sl to pptNote
+                                        set didWrite to true
+                                    end try
+                                    if not didWrite then
+                                        try
+                                            set np to notes page of sl
+                                            repeat with nsh in place holders of np
+                                                try
+                                                    set phType to placeholder type of nsh
+                                                    if phType is placeholder type body placeholder then
+                                                        set content of text range of text frame of nsh to pptNote
+                                                        set didWrite to true
+                                                        exit repeat
+                                                    end if
+                                                end try
+                                            end repeat
+                                        end try
+                                    end if
+                                    if didWrite then set updatedCnt to updatedCnt + 1
+                                end if
+                            end if
+                        end if
+                    end repeat
+                    return "OK|" & (updatedCnt as string) & "|" & (totalCnt as string) & "|" & deckName
+                end tell
+            end run
+            """
+
+        case .keynote:
+            return """
+            \(helperHandlers)
+
+            on run argv
+                if (count of argv) < 1 then error "NO_PAYLOAD"
+                set payloadPath to item 1 of argv
+                set rawPayload to read (POSIX file payloadPath) as «class utf8»
+                set slideRecords to my splitText(rawPayload, "\(writeSlideDelimiter)")
+                tell application "Keynote"
+                    if (count of documents) = 0 then error "NO_DECK"
+                    set doc to front document
+                    set totalCnt to count of slides of doc
+                    set deckName to ""
+                    try
+                        set deckName to name of doc as string
+                    end try
+                    set updatedCnt to 0
+                    repeat with rec in slideRecords
+                        set recText to rec as string
+                        if recText is not "" then
+                            set fields to my splitText(recText, "\(writeBodyDelimiter)")
+                            if (count of fields) >= 2 then
+                                set slideNum to (item 1 of fields) as integer
+                                set bodyText to item 2 of fields
+                                if slideNum >= 1 and slideNum <= totalCnt then
+                                    set presenter notes of slide slideNum of doc to bodyText
+                                    set updatedCnt to updatedCnt + 1
+                                end if
+                            end if
+                        end if
+                    end repeat
+                    return "OK|" & (updatedCnt as string) & "|" & (totalCnt as string) & "|" & deckName
+                end tell
+            end run
+            """
+        }
+    }
+
+    /// Writes edited cue-card speaker notes directly into the currently open PowerPoint or Keynote deck.
+    /// Uses a temporary UTF-8 payload file passed via `argv` to guarantee lossless Unicode (Korean/English/quotes/newlines).
+    nonisolated static func writePresentationNotes(
+        _ updates: [SlideNoteUpdate],
+        preferredSnapshot: PPTSlideSnapshot? = nil
+    ) async -> Result<NotesWriteResult, CloudFailure> {
+        let validUpdates = updates.filter { $0.slideNumber >= 1 }
+        guard !validUpdates.isEmpty else {
+            return .failure(CloudFailure(message: "반영할 큐카드 메모가 없습니다."))
+        }
+
+        let snapshot: PPTSlideSnapshot
+        if let preferredSnapshot {
+            snapshot = preferredSnapshot
+        } else if let queried = await queryActiveSnapshot() {
+            snapshot = queried
+        } else {
+            return .failure(CloudFailure(message: "열려 있는 Microsoft PowerPoint(또는 Keynote) 발표 자료를 찾지 못했습니다."))
+        }
+
+        let app: PPTProviderApp = snapshot.appName.lowercased().contains("keynote") ? .keynote : .powerPoint
+        let payload = serializeNotesWritePayload(validUpdates)
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spikdoum-ppt-notes-\(UUID().uuidString).txt")
+        do {
+            try payload.write(to: tempURL, atomically: true, encoding: .utf8)
+        } catch {
+            return .failure(CloudFailure(message: "노트 임시 파일 생성 실패: \(error.localizedDescription)"))
+        }
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let outcome = await AppleScriptExecutor.shared.run(
+            buildNotesWriteScript(for: app),
+            arguments: [tempURL.path],
+            timeoutSeconds: 15.0
+        )
+        switch outcome {
+        case .success(let out):
+            if let parsed = parseNotesWriteOutput(out, appName: app.rawValue) {
+                return .success(parsed)
+            }
+            return .failure(CloudFailure(message: "\(app.rawValue) 노트 반영 응답을 해석하지 못했습니다: \(out)"))
+        case .failure(let failure):
+            let errMsg = failure.message
+            if errMsg.contains("NO_DECK") {
+                return .failure(CloudFailure(message: "열려 있는 \(app.rawValue) 프레젠테이션 파일이 없습니다."))
+            }
+            if errMsg.contains("-1743") || errMsg.lowercased().contains("not authorized") {
+                return .failure(CloudFailure(message: "\(app.rawValue) 자동화 권한이 필요합니다. 시스템 설정 → 개인정보 보호 및 보안 → 자동화에서 SpikDoum의 \(app.rawValue) 제어를 허용해주세요."))
+            }
+            return .failure(CloudFailure(message: "\(app.rawValue) 노트 반영 실패: \(errMsg)"))
+        }
     }
 }

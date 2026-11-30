@@ -478,6 +478,40 @@ enum L10n {
         "replay.play": [.ko: "재생", .en: "Play", .ja: "再生", .zhHans: "播放"],
         "replay.pause": [.ko: "일시정지", .en: "Pause", .ja: "一時停止", .zhHans: "暂停"],
         "replay.openFolder": [.ko: "녹음 폴더 열기", .en: "Open Recordings", .ja: "録音フォルダ", .zhHans: "打开录音文件夹"],
-        "replay.markers": [.ko: "주요 시점", .en: "Markers", .ja: "タイムライン", .zhHans: "关键节点"]
+        "replay.markers": [.ko: "주요 시점", .en: "Markers", .ja: "タイムライン", .zhHans: "关键节点"],
+
+        // Menu & Perspectives
+        "menu.muteMic": [.ko: "내 마이크 음소거", .en: "Mute Microphone", .ja: "マイクをミュート", .zhHans: "静音麦克风"],
+        "menu.unmuteMic": [.ko: "내 마이크 음소거 해제", .en: "Unmute Microphone", .ja: "マイクミュート解除", .zhHans: "取消麦克风静音"],
+        "menu.simpleFastMode": [.ko: "심플 패스트 모드 (STT · 번역 전용)", .en: "Simple Fast Mode (STT & Translation Only)", .ja: "シンプル高速モード (STT・翻訳のみ)", .zhHans: "极速简洁模式（仅 STT 与翻译）"],
+        "menu.collapseTopHeader": [.ko: "상단 패널 접기", .en: "Collapse Top Header", .ja: "上部ヘッダーを折りたたむ", .zhHans: "折叠顶部栏"],
+        "menu.sidebarAutoHide": [.ko: "대화 목록 마우스 자동 숨김", .en: "Auto-Hide Sidebar on Hover", .ja: "サイドバーを自動非表示", .zhHans: "鼠标自动隐藏侧边栏"],
+        "menu.saveQuestionNote": [.ko: "질문기록 저장", .en: "Save Question Record", .ja: "質問を記録", .zhHans: "保存提问记录"],
+        "menu.captureLearningScreen": [.ko: "교육 창 조용히 캡처", .en: "Silently Capture Study Window", .ja: "学習ウィンドウを静かにキャプチャ", .zhHans: "静默截取课程窗口"],
+        "menu.hideFromScreenShare": [.ko: "화면 공유에서 창 숨기기", .en: "Hide Window from Screen Share", .ja: "画面共有からウィンドウを隠す", .zhHans: "在屏幕共享中隐藏窗口"],
+        "menu.perspectives": [.ko: "퍼스펙티브 전환", .en: "Switch Perspective", .ja: "モード切替", .zhHans: "切换场景模式"],
+        "perspective.standard": [.ko: "기본", .en: "Standard", .ja: "標準", .zhHans: "标准"],
+        "perspective.presentation": [.ko: "프레젠테이션", .en: "Presentation", .ja: "プレゼンテーション", .zhHans: "演讲演示"],
+        "perspective.meeting": [.ko: "미팅", .en: "Meeting", .ja: "ミーティング", .zhHans: "会议"],
+        "perspective.learning": [.ko: "온라인 교육", .en: "Online Learning", .ja: "オンライン学習", .zhHans: "在线学习"],
+        "tray.idleHint": [.ko: "듣기를 시작하면 실시간 번역과 조언이 여기에 표시됩니다.", .en: "Start listening to see live translation and advice here.", .ja: "聞き取りを開始するとリアルタイム翻訳とアドバイスが表示されます。", .zhHans: "开始监听后，实时翻译与建议将显示在此处。"],
+
+        // Settings Sections & Actions
+        "settings.liveChangeNotice": [.ko: "듣기 중에도 설정을 변경할 수 있습니다. 마이크·STT 엔진 변경 시 자동으로 재연결됩니다.", .en: "You can change settings while listening. Mic or STT changes reconnect automatically.", .ja: "聞き取り中でも設定を変更できます。マイクやSTTの変更時は自動で再接続します。", .zhHans: "监听过程中也可修改设置，更换麦克风或 STT 引擎时将自动重连。"],
+        "settings.section.managed": [.ko: "자체 모델 · 서버", .en: "Managed Models & Servers", .ja: "内蔵モデル・サーバー", .zhHans: "内置模型与服务器"],
+        "settings.openManagedModels": [.ko: "STT · 번역 모델 관리 및 서버 모니터", .en: "Manage STT / Translation Models & Servers", .ja: "STT・翻訳モデル管理とサーバー監視", .zhHans: "管理 STT/翻译模型与服务器监控"],
+        "settings.section.capture": [.ko: "듣기 · 장치 · 추천 설정", .en: "Capture, Devices & Presets", .ja: "音声入力・デバイス・プリセット", .zhHans: "音频采集、设备与预设"],
+        "settings.section.coach": [.ko: "핵심 키워드 · 대화 코치", .en: "Keywords & Conversation Coach", .ja: "キーワード・会話コーチ", .zhHans: "核心关键词与对话助手"],
+        "settings.section.fonts": [.ko: "패널 글자 크기", .en: "Panel Font Sizes", .ja: "パネル文字サイズ", .zhHans: "面板字体大小"],
+        "settings.section.sttStyle": [.ko: "STT 보기 스타일", .en: "STT Display Style", .ja: "STT 表示スタイル", .zhHans: "STT 显示样式"],
+        "settings.section.deletion": [.ko: "대화 삭제", .en: "Conversation Deletion", .ja: "会話の削除", .zhHans: "对话删除"],
+        "settings.section.stt": [.ko: "음성 인식 · 화자 구분", .en: "Speech Recognition & Diarization", .ja: "音声認識・話者分離", .zhHans: "语音识别与说话人分离"],
+        "settings.section.translation": [.ko: "번역", .en: "Translation", .ja: "翻訳", .zhHans: "翻译"],
+        "settings.section.llm": [.ko: "답변 · 조언 · 요약 · 키워드 LLM", .en: "Coach, Summary & Keyword LLM", .ja: "アドバイス・要約・キーワード LLM", .zhHans: "建议、摘要与关键词 LLM"],
+        "settings.saveKeys": [.ko: "API 키 저장", .en: "Save API Keys", .ja: "APIキーを保存", .zhHans: "保存 API 密钥"],
+        "settings.testLLM": [.ko: "LLM 연결 테스트", .en: "Test LLM Connection", .ja: "LLM接続テスト", .zhHans: "测试 LLM 连接"],
+        "settings.testingLLM": [.ko: "연결 확인 중…", .en: "Testing…", .ja: "接続確認中…", .zhHans: "正在测试…"],
+        "settings.autoSaveNotice": [.ko: "설정은 자동 저장됩니다. 키는 ‘API 키 저장’으로 키체인에 보관합니다.", .en: "Settings save automatically. Click ‘Save API Keys’ to store keys in Keychain.", .ja: "設定は自動保存されます。キーは「APIキーを保存」でキーチェーンに保存されます。", .zhHans: "设置会自动保存；点击“保存 API 密钥”可将密钥安全存入钥匙串。"],
+        "settings.keysSaved": [.ko: "API 키를 키체인에 저장했습니다.", .en: "Saved API keys to Keychain.", .ja: "APIキーをキーチェーンに保存しました。", .zhHans: "已将 API 密钥保存到钥匙串。"]
     ]
 }

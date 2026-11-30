@@ -153,7 +153,7 @@ struct PresentationQuestionNotesView: View {
                 Toggle("자동 질문기록", isOn: $model.autoCaptureQuestions)
                     .toggleStyle(.checkbox)
                     .font(.caption2)
-                    .help("발표 중 Google Meet 청중 발언이나 Q&A 질문을 감지하면 음성·STT·번역과 함께 자동으로 질문기록에 저장합니다")
+                    .help("발표·미팅·대화 중 나오는 질문을 감지하면 음성·STT·번역과 함께 자동으로 질문기록에 저장합니다")
             }
 
             if let err = player.playbackError {
@@ -206,7 +206,7 @@ struct PresentationQuestionNotesView: View {
                         Label("저장된 질문기록이 없습니다", systemImage: "note.text")
                             .font(.caption.bold())
                             .foregroundStyle(.secondary)
-                        Text("발표 중 질문이 나오면 상단의 ‘방금 질문 (⌥⌘Q)’ 또는 ‘질문 녹음’을 누르세요. 녹음된 음성, STT 원문, 번역, 그리고 슬라이드 맥락 기반 AI 답변 추천까지 한 카드에 기록됩니다.")
+                        Text("발표·미팅·대화 중 질문이 나오면 자동으로 기록되며, 상단의 ‘방금 질문 (⌥⌘Q)’ 또는 ‘질문 녹음’으로 직접 저장할 수도 있습니다. 음성·STT 원문·번역·AI 답변 추천이 한 카드에 정리됩니다.")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .lineSpacing(3)
@@ -632,6 +632,53 @@ struct PresentationQuestionNotesView: View {
     private func formatClipTime(_ seconds: TimeInterval) -> String {
         let total = max(0, Int(seconds.rounded()))
         return String(format: "%d:%02d", total / 60, total % 60)
+    }
+}
+
+/// Right-side dockable Question Records panel for Meeting, Standard, and Online Learning modes.
+struct QuestionNotesSidePanel: View {
+    @ObservedObject var model: AppModel
+    var onClose: () -> Void
+
+    var body: some View {
+        let count = model.activePresentation.resolvedQuestionNotes.count
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Label("질문기록", systemImage: "pin.fill")
+                    .font(.subheadline.bold())
+                    .foregroundStyle(.orange)
+                if count > 0 {
+                    Text("\(count)")
+                        .font(.caption2.bold().monospacedDigit())
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(Color.orange.opacity(0.18), in: Capsule())
+                        .foregroundStyle(.orange)
+                }
+                if model.autoCaptureQuestions {
+                    HStack(spacing: 3) {
+                        Circle().fill(Color.green).frame(width: 5, height: 5)
+                        Text("자동 감지")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(Color.green.opacity(0.10), in: Capsule())
+                }
+                Spacer()
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("질문기록 패널 닫기")
+            }
+            .padding(.horizontal, 2)
+
+            PresentationQuestionNotesView(model: model)
+        }
     }
 }
 

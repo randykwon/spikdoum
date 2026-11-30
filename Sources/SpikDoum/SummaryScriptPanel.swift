@@ -293,8 +293,23 @@ enum ConversationScriptFormatter {
     }
 }
 
-struct SummaryScriptPanel: View {
+struct FullScriptPanel: View {
     @ObservedObject var model: AppModel
+    var includeKeywordsWhenSummaryHidden: Bool = true
+
+    var body: some View {
+        SummaryScriptPanel(model: model, singleMode: .scriptOnly(includeKeywordsWhenSummaryHidden: includeKeywordsWhenSummaryHidden))
+    }
+}
+
+struct SummaryScriptPanel: View {
+    enum DisplayScope {
+        case combined
+        case scriptOnly(includeKeywordsWhenSummaryHidden: Bool)
+    }
+
+    @ObservedObject var model: AppModel
+    var singleMode: DisplayScope = .combined
     @AppStorage("scriptDisplayMode") private var scriptModeRaw = ScriptDisplayMode.organized.rawValue
     @State private var copied = false
 
@@ -306,6 +321,17 @@ struct SummaryScriptPanel: View {
     }
 
     var body: some View {
+        switch singleMode {
+        case .scriptOnly(let includeKeywords):
+            VStack(alignment: .leading, spacing: 8) {
+                fullScriptSection
+                    .frame(maxHeight: .infinity)
+                if includeKeywords && !model.panelLayout.isVisible(.summary) && !model.simpleFastMode && model.showTranslationKeywords {
+                    TranslationKeywordsView(model: model, resizeHandleOnTop: true)
+                        .frame(maxWidth: .infinity)
+                }
+            }
+        case .combined:
         let showSummary = model.panelLayout.isVisible(.summary)
         let showScript = model.panelLayout.isVisible(.script)
         Group {
@@ -348,6 +374,7 @@ struct SummaryScriptPanel: View {
                     Spacer(minLength: 0)
                 }
             }
+        }
         }
     }
 

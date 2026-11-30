@@ -32,7 +32,7 @@ final class ConversationAudioRecorder: @unchecked Sendable {
     private static let sampleRate: Double = 24000
     private static let canonicalFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false)!
 
-    private let queue = DispatchQueue(label: "SpikDoum.AudioRecorder", qos: .utility)
+    private let queue = DispatchQueue(label: "SpikDoum.AudioRecorder", qos: .userInitiated)
     private var active = false
     private var dualSource = false
     private var file: AVAudioFile?
@@ -44,7 +44,9 @@ final class ConversationAudioRecorder: @unchecked Sendable {
     private var writtenFrames: Int64 = 0
     private var converters: [Source: (format: AVAudioFormat, converter: AVAudioConverter)] = [:]
     private var micQueue: [Float] = []
+    private var micHead = 0
     private var systemQueue: [Float] = []
+    private var systemHead = 0
 
     func start(conversationID: UUID, recordingsRoot: URL, dualSource: Bool, sourceSummary: String) throws {
         var startupError: Error?
@@ -80,7 +82,7 @@ final class ConversationAudioRecorder: @unchecked Sendable {
     }
 
     func append(_ buffer: AVAudioPCMBuffer, source: Source) {
-        guard buffer.frameLength > 0, let copy = Self.copy(buffer) else { return }
+        guard let copy = AudioBufferUtilities.copy(buffer) else { return }
         queue.async { [weak self] in
             self?.consume(copy, source: source)
         }
@@ -127,6 +129,10 @@ final class ConversationAudioRecorder: @unchecked Sendable {
             padGapIfNeeded(beforeAdding: samples.count)
             writeSamples(samples)
         } else {
+            let pendingCount = max(micQueue.count - micHead, systemQueue.count - systemHead)
+            if pendingCount == 0 {
+                padGapIfNeeded(beforeAdding: samples.count)
+            }
             if source == .mic { micQueue.append(contentsOf: samples) }
             else { systemQueue.append(contentsOf: samples) }
             flushDual(drainAll: false)
@@ -151,57 +157,58 @@ final class ConversationAudioRecorder: @unchecked Sendable {
     }
 
     private func flushDual(drainAll: Bool) {
-        let overlap = min(micQueue.count, systemQueue.count)
+        let micAvailable = micQueue.count - micHead
+        let sysAvailable = systemQueue.count - systemHead
+        let overlap = min(micAvailable, sysAvailable)
         if overlap > 0 {
             var mixed = [Float]()
             mixed.reserveCapacity(overlap)
             for i in 0..<overlap {
-                let value = (micQueue[i] + systemQueue[i]) * 0.85
+                let value = (micQueue[micHead + i] + systemQueue[systemHead + i]) * 0.85
                 mixed.append(max(-1.0, min(1.0, value)))
             }
-            micQueue.removeFirst(overlap)
-            systemQueue.removeFirst(overlap)
+            micHead += overlap
+            systemHead += overlap
             writeSamples(mixed)
         }
         let maxLead = drainAll ? 0 : Int(Self.sampleRate * 0.15)
-        if micQueue.count > maxLead {
-            let count = micQueue.count - maxLead
-            writeSamples(Array(micQueue.prefix(count)))
-            micQueue.removeFirst(count)
+        let micRemaining = micQueue.count - micHead
+        if micRemaining > maxLead {
+            let count = micRemaining - maxLead
+            writeSamples(Array(micQueue[micHead..<(micHead + count)]))
+            micHead += count
         }
-        if systemQueue.count > maxLead {
-            let count = systemQueue.count - maxLead
-            writeSamples(Array(systemQueue.prefix(count)))
-            systemQueue.removeFirst(count)
+        let sysRemaining = systemQueue.count - systemHead
+        if sysRemaining > maxLead {
+            let count = sysRemaining - maxLead
+            writeSamples(Array(systemQueue[systemHead..<(systemHead + count)]))
+            systemHead += count
+        }
+        compactQueuesIfNeeded()
+    }
+
+    private func compactQueuesIfNeeded() {
+        if micHead >= micQueue.count {
+            micQueue.removeAll(keepingCapacity: true)
+            micHead = 0
+        } else if micHead >= 16384 {
+            micQueue.removeFirst(micHead)
+            micHead = 0
+        }
+        if systemHead >= systemQueue.count {
+            systemQueue.removeAll(keepingCapacity: true)
+            systemHead = 0
+        } else if systemHead >= 16384 {
+            systemQueue.removeFirst(systemHead)
+            systemHead = 0
         }
     }
 
     private func convertToMono(_ buffer: AVAudioPCMBuffer, source: Source) -> [Float]? {
-        let converter: AVAudioConverter
-        if let existing = converters[source], existing.format == buffer.format {
-            converter = existing.converter
-        } else {
-            guard let created = AVAudioConverter(from: buffer.format, to: Self.canonicalFormat) else { return nil }
-            converters[source] = (buffer.format, created)
-            converter = created
-        }
-        let ratio = Self.sampleRate / max(1, buffer.format.sampleRate)
-        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio + 64)
-        guard let output = AVAudioPCMBuffer(pcmFormat: Self.canonicalFormat, frameCapacity: capacity) else { return nil }
-        var supplied = false
-        var error: NSError?
-        converter.convert(to: output, error: &error) { _, status in
-            if supplied { status.pointee = .noDataNow; return nil }
-            supplied = true; status.pointee = .haveData; return buffer
-        }
-        guard error == nil, output.frameLength > 0, let channel = output.floatChannelData?[0] else { return nil }
-        var result = [Float]()
-        result.reserveCapacity(Int(output.frameLength))
-        for i in 0..<Int(output.frameLength) {
-            let sample = channel[i]
-            result.append(sample.isFinite ? max(-1.0, min(1.0, sample)) : 0)
-        }
-        return result
+        var entry = converters[source]
+        let samples = AudioBufferUtilities.convertToMonoFloat(buffer, targetFormat: Self.canonicalFormat, cached: &entry)
+        converters[source] = entry
+        return samples
     }
 
     private func writeSamples(_ samples: [Float]) {
@@ -228,20 +235,9 @@ final class ConversationAudioRecorder: @unchecked Sendable {
         fileURL = nil
         converters.removeAll()
         micQueue.removeAll()
+        micHead = 0
         systemQueue.removeAll()
+        systemHead = 0
         writtenFrames = 0
-    }
-
-    private static func copy(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
-        guard let copy = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: buffer.frameLength) else { return nil }
-        copy.frameLength = buffer.frameLength
-        let source = UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList)
-        let target = UnsafeMutableAudioBufferListPointer(copy.mutableAudioBufferList)
-        for (input, output) in zip(source, target) {
-            if let from = input.mData, let to = output.mData {
-                memcpy(to, from, Int(min(input.mDataByteSize, output.mDataByteSize)))
-            }
-        }
-        return copy
     }
 }

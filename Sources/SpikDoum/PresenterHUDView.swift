@@ -8,15 +8,15 @@ struct PresenterHUDWindowController: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
-        DispatchQueue.main.async {
-            configure(window: view.window, reposition: true)
+        DispatchQueue.main.async { [weak view] in
+            configure(window: view?.window, reposition: true)
         }
         return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
-        DispatchQueue.main.async {
-            configure(window: nsView.window, reposition: false)
+        DispatchQueue.main.async { [weak nsView] in
+            configure(window: nsView?.window, reposition: false)
         }
     }
 
@@ -269,12 +269,59 @@ struct PresenterHUDView: View {
             HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading, spacing: 5) {
                     if let card = activeCard {
+                        let hudFormatted = CueCardReadabilityFormatter.format(card)
+                        let hudCorpus: CueCardSpeechTracker.PreparedCorpus = {
+                            guard let convo = model.displayConversation else {
+                                return CueCardSpeechTracker.prepareCorpus("")
+                            }
+                            let text = CueCardSpeechTracker.presenterSpokenCorpus(
+                                transcript: convo.transcript,
+                                spans: convo.transcriptSpans,
+                                translations: convo.translations,
+                                liveInterim: nil
+                            )
+                            return CueCardSpeechTracker.prepareCorpus(text)
+                        }()
+                        let hudCoverage = CueCardSpeechTracker.evaluate(
+                            card: card,
+                            formatted: hudFormatted,
+                            corpus: hudCorpus,
+                            autoMentioned: session.resolvedAutoMentionedCues,
+                            manualOverrides: session.resolvedSpokenCueOverrides
+                        )
+                        let isCardMentioned = hudCoverage.isCardMentioned
+                        let isCardPartial = hudCoverage.cardStatus == .partial
                         HStack(spacing: 6) {
                             Text("\(card.index + 1)/\(cards.count)")
                                 .font(.caption2.bold().monospacedDigit())
                                 .padding(.horizontal, 5).padding(.vertical, 1)
-                                .background(Color.purple.opacity(0.16), in: Capsule())
-                                .foregroundStyle(.purple)
+                                .background((isCardMentioned ? Color.green : Color.purple).opacity(0.16), in: Capsule())
+                                .foregroundStyle(isCardMentioned ? .green : .purple)
+                            Button {
+                                model.toggleCueCardMentioned(cardID: card.id, currentlyMentioned: isCardMentioned)
+                            } label: {
+                                if isCardMentioned {
+                                    Label("언급 완료", systemImage: "checkmark.circle.fill")
+                                        .font(.caption2.bold())
+                                        .padding(.horizontal, 6).padding(.vertical, 1.5)
+                                        .background(Color.green.opacity(0.16), in: Capsule())
+                                        .foregroundStyle(.green)
+                                } else if isCardPartial {
+                                    Label("언급 중", systemImage: "waveform")
+                                        .font(.caption2.bold())
+                                        .padding(.horizontal, 6).padding(.vertical, 1.5)
+                                        .background(Color.orange.opacity(0.16), in: Capsule())
+                                        .foregroundStyle(.orange)
+                                } else {
+                                    Label("미언급", systemImage: "circle")
+                                        .font(.caption2.weight(.semibold))
+                                        .padding(.horizontal, 6).padding(.vertical, 1.5)
+                                        .background(Color.secondary.opacity(0.12), in: Capsule())
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .help("클릭하면 이 큐카드의 언급 완료 상태를 전환합니다")
                             Text(card.title)
                                 .font(.subheadline.bold())
                                 .lineLimit(1)
@@ -296,21 +343,99 @@ struct PresenterHUDView: View {
                             } label: { Image(systemName: "chevron.right") }
                                 .controlSize(.mini).disabled(activeIndex >= cards.count - 1)
                         }
+                        let rawPoints = hudFormatted.blocks.filter(\.isCuePoint)
+                        let hudFontSize = max(14, min(22, session.cueCardFontSize - 2))
                         ScrollView {
-                            VStack(alignment: .leading, spacing: 4) {
-                                ForEach(Array(card.lines.prefix(4).enumerated()), id: \.offset) { _, line in
-                                    let cleaned = line.hasPrefix("- ") || line.hasPrefix("• ") ? String(line.dropFirst(2)) : line
-                                    Text("• \(cleaned)")
-                                        .font(.system(size: max(14, min(20, session.cueCardFontSize - 3)), weight: .medium))
-                                        .frame(maxWidth: .infinity, alignment: .leading)
+                            VStack(alignment: .leading, spacing: 6) {
+                                ForEach(Array(rawPoints.prefix(5).enumerated()), id: \.element.id) { _, block in
+                                    if case .cuePoint(let numBadge, let lead, let text, let lang) = block.kind {
+                                        let accent: Color = hudFormatted.isBilingual
+                                            ? (lang == .english ? .indigo : (lang == .korean ? .teal : .purple))
+                                            : .purple
+                                        HStack(alignment: .top, spacing: 7) {
+                                            if let numBadge {
+                                                Text(numBadge)
+                                                    .font(.caption2.bold())
+                                                    .foregroundStyle(accent)
+                                                    .frame(width: 16, height: 16)
+                                                    .background(accent.opacity(0.16), in: Circle())
+                                                    .padding(.top, 2)
+                                            } else {
+                                                RoundedRectangle(cornerRadius: 1.5)
+                                                    .fill(accent.opacity(0.75))
+                                                    .frame(width: 2.5)
+                                                    .frame(minHeight: 14)
+                                                    .padding(.top, 3)
+                                            }
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                if let lead, !lead.isEmpty {
+                                                    Text(lead)
+                                                        .font(.caption2.bold())
+                                                        .foregroundStyle(accent)
+                                                }
+                                                CueCardSpokenLineText(
+                                                    liveSTT: model.liveSTT,
+                                                    leadLabel: nil,
+                                                    text: text,
+                                                    fontSize: hudFontSize,
+                                                    lineSpacing: 4,
+                                                    highlightMetrics: true,
+                                                    accentColor: accent,
+                                                    isMentioned: false,
+                                                    isActive: false,
+                                                    spokenCorpus: nil,
+                                                    includeLiveInterim: false,
+                                                    selectable: false
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
-                                if let firstNote = card.nativeNotes.first {
+                                if let firstNote = hudFormatted.stageNotes.first {
                                     Text("💡 \(firstNote)")
-                                        .font(.caption)
-                                        .foregroundStyle(.orange)
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(.teal)
+                                        .lineSpacing(2)
+                                        .padding(.horizontal, 8).padding(.vertical, 3)
+                                        .background(Color.teal.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                 }
                             }
+                        }
+                        if let nextHighlight = CueCardReadabilityFormatter.upcomingHighlights(
+                            cards: cards,
+                            after: activeIndex,
+                            limit: 1,
+                            maxBulletsPerSlide: 1
+                        ).first {
+                            Button {
+                                model.updatePresentation { $0.activeCardIndex = nextHighlight.cardIndex }
+                                if pptSync.autoSyncCueCardsToPPT && pptSync.connectedApp != nil {
+                                    pptSync.perform(.goToSlide(nextHighlight.cardIndex + 1))
+                                }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Text("다음")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .padding(.horizontal, 5).padding(.vertical, 1)
+                                        .background(Color.indigo.opacity(0.15), in: Capsule())
+                                        .foregroundStyle(.indigo)
+                                    Text("#\(nextHighlight.cardIndex + 1) \(nextHighlight.title)")
+                                        .font(.caption2.bold())
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    if let firstHL = nextHighlight.highlights.first {
+                                        Text("· \(firstHL.replacingOccurrences(of: "**", with: ""))")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 2)
+                                }
+                                .padding(.horizontal, 7).padding(.vertical, 3)
+                                .background(Color.indigo.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
+                            }
+                            .buttonStyle(.plain)
                         }
                     } else {
                         Text("메인 창에서 PPTX를 불러오거나 큐카드를 작성하면 여기에 카메라 아래 텔레프롬프터로 표시됩니다.")

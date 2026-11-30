@@ -124,10 +124,10 @@ open dist/SpikDoum.app
 
 ## Privacy & Local Storage
 
-- Conversations, summaries, keywords, and optional `.m4a` recordings are stored locally in `~/Library/Application Support/SpikDoum/`.
+- Conversations, summaries, keywords, optional `.m4a` recordings, and optional Online Learning window captures (`.jpg`) are stored locally in `~/Library/Application Support/SpikDoum/`.
 - Downloaded and custom-imported models are stored in `~/Library/Application Support/SpikDoum/ManagedModels/`.
 - API keys (OpenAI, Deepgram, Azure, Local Server) are stored in the macOS Keychain (`dev.spikdoum.api`).
-- Managed local `whisper-server` (`127.0.0.1:18880`) and `llama-server` (`127.0.0.1:18881`) bind strictly to loopback with a per-launch random bearer token and parent-process lifetime guard.
+- Managed local `whisper-server` (`127.0.0.1:18880`) and `llama-server` (`127.0.0.1:18881`, `127.0.0.1:18884`) bind strictly to loopback with a per-launch random bearer token and parent-process lifetime guard.
 - Always inform participants before recording or transcribing a conversation.
 
 ---
@@ -138,7 +138,7 @@ open dist/SpikDoum.app
 swift test
 ```
 
-Runs **88 unit tests** covering STT policies, translation batching/re-translation, Whisper noise cleanup, CJK token budgeting, bilingual coach parsing, panel layout persistence, conversation storage/replay/export, and verified model catalog integrity.
+Runs **169 unit tests** covering STT policies, translation batching/re-translation, Whisper noise cleanup, CJK token budgeting, bilingual coach parsing, 2D panel dock persistence, conversation storage/corruption backup/replay/export, audio routing/mic stall recovery & RMS utilities, presentation dictionary/cue-card readability/speech coverage/word-level spoken underlines/visual flow map/line-by-line quick edit & Local LLM phrase suggestions/question detection/PPT notes write-back, and verified model catalog integrity.
 
 Optional full end-to-end managed model test (downloads & runs real Whisper + Qwen inference):
 
@@ -154,7 +154,7 @@ SPIKDOUM_MANAGED_E2E=1 swift test --filter managedRuntimeDownloadsTranscribesTra
 .
 ├── Package.swift                 # SwiftPM manifest (macOS 26, SpikDoum + SpikDoumTests)
 ├── Sources/SpikDoum/             # SwiftUI app, audio capture, STT, translation, coaching, replay
-├── Tests/SpikDoumTests/          # 88 Swift Testing unit tests
+├── Tests/SpikDoumTests/          # 169 Swift Testing unit tests
 ├── Resources/                    # Info.plist, AppIcon.icns/.png, ManagedRuntimeNotice.md
 ├── worker/                       # Python sherpa-onnx speaker diarization worker
 └── scripts/                      # Build, signing, runtime, worker, and DMG scripts

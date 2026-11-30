@@ -17,7 +17,7 @@ struct EngineSettingsView: View {
             if model.listening {
                 HStack(spacing: 6) {
                     Image(systemName: "waveform").foregroundStyle(.green)
-                    Text("듣기 중에도 설정을 변경할 수 있습니다. 마이크·STT 엔진 변경 시 자동으로 재연결됩니다.")
+                    Text(model.t("settings.liveChangeNotice"))
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -54,26 +54,26 @@ struct EngineSettingsView: View {
                         ForEach(model.targetLanguages, id: \.0) { code, name in Text(name).tag(code) }
                     }
                 }
-                Section("자체 모델 · 서버") {
-                    Button("STT · 번역 모델 관리 및 서버 모니터") { showingModels = true }
+                Section(model.t("settings.section.managed")) {
+                    Button(model.t("settings.openManagedModels")) { showingModels = true }
                     Text("모델 다운로드 후 적용하면 별도 설치 없이 이 Mac에서 서버를 실행합니다.").font(.caption).foregroundStyle(.secondary)
                 }
-                Section("듣기 · 장치 · 추천 설정") { CaptureOptionsView(model: model) }
-                Section("핵심 키워드 · 대화 코치") {
+                Section(model.t("settings.section.capture")) { CaptureOptionsView(model: model) }
+                Section(model.t("settings.section.coach")) {
                     Toggle("키워드를 대화 요약 하단에 표시", isOn: $model.showTranslationKeywords)
                     Toggle("자동 답변 · 조언", isOn: $model.autoAdvice)
                     Toggle("대화 코치 2개 언어 동시 출력 (STT 언어 + 번역 언어)", isOn: $model.bilingualCoach)
                 }
-                Section("패널 글자 크기") { PanelFontControls(model: model) }
-                Section("STT 보기 스타일") { STTAppearanceControls(model: model) }
-                Section("대화 삭제") {
+                Section(model.t("settings.section.fonts")) { PanelFontControls(model: model) }
+                Section(model.t("settings.section.sttStyle")) { STTAppearanceControls(model: model) }
+                Section(model.t("settings.section.deletion")) {
                     Picker("삭제 버튼 동작", selection: $model.deletionMode) {
                         Text("아카이빙 · 나중에 복원 가능").tag(DeletionMode.archive)
                         Text("완전 삭제 · 확인 후 복원 불가").tag(DeletionMode.permanent)
                     }
                     Text("아카이빙은 대화를 별도 목록에 보관합니다. 완전 삭제는 원문·번역·조언·요약 이력과 앱이 관리하는 재시작 백업에서 해당 대화를 제거합니다. OS 백업과 외부 AI 서비스의 보관 데이터는 별도입니다.").font(.caption).foregroundStyle(.secondary)
                 }
-                Section("음성 인식 · 화자 구분") {
+                Section(model.t("settings.section.stt")) {
                     Picker("STT", selection: $model.settings.stt) {
                         Text("Apple 음성 인식").tag(STTEngine.apple)
                         Text("Parakeet TDT v3 · Apple ANE 초저지연 (영어·유럽어)").tag(STTEngine.parakeet)
@@ -83,7 +83,7 @@ struct EngineSettingsView: View {
                     SecureField("Deepgram API 키", text: $deepgramKey)
                     Text("클라우드 STT를 선택하면 듣기 중 음성을 Deepgram으로 전송합니다.").font(.caption).foregroundStyle(.secondary)
                 }
-                Section("번역") {
+                Section(model.t("settings.section.translation")) {
                     Picker("번역 엔진", selection: $model.settings.translation) {
                         Text("Apple 전용 번역 · 기기 내").tag(TranslationEngine.apple)
                         Text("Azure Translator · 언어 자동 감지").tag(TranslationEngine.azure)
@@ -96,7 +96,7 @@ struct EngineSettingsView: View {
                     }
                     if model.settings.translation == .local { LocalTranslationControls(model: model, key: $localTranslationKey) }
                 }
-                Section("답변 · 조언 · 요약 · 키워드 LLM") {
+                Section(model.t("settings.section.llm")) {
                     Picker("메인 LLM (대화 코치 · 기본)", selection: $model.settings.llm) {
                         Text("Apple Intelligence · 기기 내").tag(LLMEngine.apple)
                         Text("자체 로컬 LLM · 기기 내 (Qwen3 · Gemma)").tag(LLMEngine.managed)
@@ -153,10 +153,10 @@ struct EngineSettingsView: View {
             }.formStyle(.grouped)
             if let status { Text(status).font(.caption).textSelection(.enabled) }
             HStack {
-                Text("설정은 자동 저장됩니다. 키는 ‘API 키 저장’으로 키체인에 보관합니다.").font(.caption).foregroundStyle(.secondary)
+                Text(model.t("settings.autoSaveNotice")).font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("API 키 저장") { saveKeys() }
-                Button(testing ? "연결 확인 중…" : "LLM 연결 테스트") { Task { await test() } }.disabled(testing || model.settings.llm == .apple)
+                Button(model.t("settings.saveKeys")) { saveKeys() }
+                Button(testing ? model.t("settings.testingLLM") : model.t("settings.testLLM")) { Task { await test() } }.disabled(testing || model.settings.llm == .apple)
             }
         }.padding(24).frame(width: 680, height: 760)
             .sheet(isPresented: $showingModels) { ManagedModelsView(model: model, manager: model.managedModels) }
@@ -170,7 +170,7 @@ struct EngineSettingsView: View {
     private func saveKeys() {
         do {
             for (name, value) in [("deepgram", deepgramKey), ("azure", azureKey), ("openai", openAIKey), ("local", localKey), ("translation-local", localTranslationKey)] { try SecretStore.write(value, name: name) }
-            status = "API 키를 키체인에 저장했습니다."
+            status = model.t("settings.keysSaved")
         } catch { status = error.localizedDescription }
     }
     private func test() async {

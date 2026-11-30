@@ -60,12 +60,14 @@ struct MenuBarTrayView: View {
                 } label: {
                     Text("\(model.sttLanguageBadge) → \(model.targetLanguageName)")
                         .font(.caption2.bold())
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
                         .background(Color.accentColor.opacity(0.14), in: Capsule())
                 }
                 .menuStyle(.borderlessButton)
-                .fixedSize()
+                .fixedSize(horizontal: false, vertical: true)
                 .disabled(model.starting)
             }
 
@@ -96,14 +98,14 @@ struct MenuBarTrayView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(.red)
-                        .help("내 마이크 음소거 해제 (⇧⌘M)")
+                        .help("\(model.t("menu.unmuteMic")) (⇧⌘M)")
                     } else {
                         Button {
                             model.micMuted = true
                         } label: {
                             Image(systemName: "mic.fill")
                         }
-                        .help("내 마이크 음소거 (⇧⌘M)")
+                        .help("\(model.t("menu.muteMic")) (⇧⌘M)")
                     }
                 }
 
@@ -120,19 +122,21 @@ struct MenuBarTrayView: View {
             }
 
             Toggle(isOn: $model.simpleFastMode) {
-                Label("심플 패스트 모드 (STT · 번역 전용)", systemImage: model.simpleFastMode ? "bolt.fill" : "bolt")
+                Label(model.t("menu.simpleFastMode"), systemImage: model.simpleFastMode ? "bolt.fill" : "bolt")
                     .font(.caption)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
                     .foregroundStyle(model.simpleFastMode ? Color.orange : Color.primary)
             }
             .toggleStyle(.switch)
             .controlSize(.mini)
 
-            HStack(spacing: 6) {
+            TrayWrapLayout(horizontalSpacing: 6, verticalSpacing: 6) {
                 QuickAudioSourceMenu(model: model, compact: true)
                 QuickSTTModelMenu(model: model, compact: true)
                 QuickTranslationModelMenu(model: model, compact: true)
-                Spacer(minLength: 0)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             if let error = model.message ?? model.deviceError {
                 HStack(alignment: .top, spacing: 6) {
@@ -168,7 +172,7 @@ struct MenuBarTrayView: View {
                             .foregroundStyle(.secondary)
                             .lineLimit(2)
                     } else {
-                        Text("듣기를 시작하면 실시간 번역과 조언이 여기에 표시됩니다.")
+                        Text(model.t("tray.idleHint"))
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
@@ -257,27 +261,30 @@ struct MenuBarTrayView: View {
                 .disabled(model.starting || model.current == nil)
                 Spacer()
                 Button(model.t("tray.quit"), role: .destructive) {
-                    model.stop()
-                    model.saveSynchronously()
-                    model.managedModels.shutdown()
+                    model.prepareForTermination()
                     NSApp.terminate(nil)
                 }
                 .controlSize(.small)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
-        .frame(width: 330)
+        .frame(width: 348, alignment: .leading)
         .onAppear {
             launchAtLogin = (SMAppService.mainApp.status == .enabled)
         }
     }
 
     private func presetButton(_ title: String, preset: CapturePreset) -> some View {
-        Button(title) {
+        Button {
             model.applyPreset(preset)
+        } label: {
+            Text(title)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .frame(maxWidth: .infinity)
         }
         .controlSize(.small)
-        .frame(maxWidth: .infinity)
     }
 
     private func openMainWindow() {
@@ -304,6 +311,63 @@ struct MenuBarTrayView: View {
         } catch {
             launchAtLogin = (SMAppService.mainApp.status == .enabled)
             loginStatusNote = "자동 실행 설정 실패: 앱을 응용 프로그램 폴더로 옮기거나 시스템 설정에서 허용해 주세요. (\(error.localizedDescription))"
+        }
+    }
+}
+
+/// Flow layout that wraps compact quick-switcher pills across multiple lines inside the fixed-width menu bar popover,
+/// preventing wide model names from overflowing and shifting the entire popover content off the left/right edges.
+private struct TrayWrapLayout: Layout {
+    var horizontalSpacing: CGFloat = 6
+    var verticalSpacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var rowWidth: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var totalWidth: CGFloat = 0
+        var totalHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
+            let fitsCurrentRow = rowWidth == 0 || (rowWidth + horizontalSpacing + size.width <= maxWidth)
+            if !fitsCurrentRow {
+                totalWidth = max(totalWidth, rowWidth)
+                totalHeight += rowHeight + verticalSpacing
+                rowWidth = size.width
+                rowHeight = size.height
+            } else {
+                rowWidth = rowWidth == 0 ? size.width : (rowWidth + horizontalSpacing + size.width)
+                rowHeight = max(rowHeight, size.height)
+            }
+        }
+        totalWidth = max(totalWidth, rowWidth)
+        totalHeight += rowHeight
+        let resolvedWidth = maxWidth.isFinite ? maxWidth : totalWidth
+        return CGSize(width: resolvedWidth, height: totalHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let maxWidth = bounds.width
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
+            let clampedWidth = min(size.width, maxWidth)
+            if x > bounds.minX && (x + clampedWidth > bounds.maxX + 0.5) {
+                x = bounds.minX
+                y += rowHeight + verticalSpacing
+                rowHeight = 0
+            }
+            subview.place(
+                at: CGPoint(x: x, y: y),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: clampedWidth, height: size.height)
+            )
+            x += clampedWidth + horizontalSpacing
+            rowHeight = max(rowHeight, size.height)
         }
     }
 }

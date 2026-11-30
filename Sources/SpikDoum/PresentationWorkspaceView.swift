@@ -14,10 +14,30 @@ struct PresentationWorkspaceView: View {
     @State private var showingAddPhrase = false
     @State private var phraseSearch = ""
     @State private var copiedPhraseID: UUID? = nil
-    @State private var qaShowingPostIts = false
+    @State private var qaCompanionMode: QACompanionMode = .liveCoach
     @State private var liveCaptionDragStart: Double? = nil
-    @AppStorage("presentationHeaderCollapsedV1") private var headerCollapsed = false
+    @State private var focusedCueBlockID: String? = nil
+    @State private var showingCardReadabilityPopover = false
+    @State private var showOnlyUnmentionedCues = false
+    @State private var quickEditingCardIndex: Int? = nil
+    @AppStorage("presentationHeaderExpandedV2") private var headerExpanded = false
+    @AppStorage("presentationLiveSTTCollapsedV1") private var liveCaptionCollapsed = false
     @AppStorage("presentationLiveSTTSlotHeightV1") private var liveCaptionSlotHeight: Double = 116
+    @AppStorage("presentationCueCardSpacingModeV1") private var cueCardSpacingRaw: String = CueCardSpacingMode.comfortable.rawValue
+    @AppStorage("presentationCueCardFocusModeV1") private var cueCardFocusMode: Bool = false
+    @AppStorage("presentationCueCardHighlightMetricsV1") private var cueCardHighlightMetrics: Bool = true
+    @AppStorage("presentationCueCardLanguageFilterV1") private var cueCardLanguageFilterRaw: String = CueCardLanguageFilter.all.rawValue
+    @AppStorage("presentationCueCardTrackSpeechV1") private var cueCardTrackSpeech: Bool = true
+    @AppStorage("presentationUpcomingHighlightsOpenV1") private var showUpcomingHighlights: Bool = true
+    @AppStorage("presentationFlowPanelVisibleV1") private var showFlowPanel: Bool = true
+
+    private var cueCardSpacingMode: CueCardSpacingMode {
+        CueCardSpacingMode(rawValue: cueCardSpacingRaw) ?? .comfortable
+    }
+
+    private var cueCardLanguageFilter: CueCardLanguageFilter {
+        CueCardLanguageFilter(rawValue: cueCardLanguageFilterRaw) ?? .all
+    }
 
     init(model: AppModel) {
         self.model = model
@@ -28,6 +48,13 @@ struct PresentationWorkspaceView: View {
         case checklist = "체크리스트"
         case questions = "질문기록"
         case phrases = "전환구"
+        case dictionary = "표현 사전"
+    }
+
+    enum QACompanionMode {
+        case liveCoach
+        case questions
+        case dictionary
     }
 
     private var session: PresentationSession { model.activePresentation }
@@ -41,7 +68,7 @@ struct PresentationWorkspaceView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: headerCollapsed ? 6 : 10) {
+        VStack(alignment: .leading, spacing: headerExpanded ? 8 : 6) {
             presenterControlHeader
             if let error = model.presentationError ?? pptSync.lastControlError {
                 HStack(spacing: 8) {
@@ -85,14 +112,10 @@ struct PresentationWorkspaceView: View {
                 .background(Color.indigo.opacity(0.09), in: RoundedRectangle(cornerRadius: 8))
             }
 
-            HSplitView {
-                cueCardColumn
-                    .frame(minWidth: 460, idealWidth: 640, maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(.trailing, 8)
-
-                companionColumn
-                    .frame(minWidth: 330, idealWidth: 410, maxHeight: .infinity)
-                    .padding(.leading, 8)
+            if session.inQAMode {
+                presentationQADockWorkspace
+            } else {
+                presentationNormalDockWorkspace
             }
         }
         .onAppear {
@@ -101,6 +124,30 @@ struct PresentationWorkspaceView: View {
                 pptSync.setEnabled(true)
             } else {
                 pptSync.refreshNow()
+            }
+            if model.showSlidePreviewPanel {
+                model.startPresentationSlidePreview()
+            }
+        }
+        .onDisappear {
+            model.slidePreviewCapturer.stopLivePreview()
+        }
+        .onChange(of: pptSync.currentSlideNumber) { _, _ in
+            if model.showSlidePreviewPanel {
+                model.syncSlidePreviewDeckHints()
+                model.slidePreviewCapturer.triggerImmediateRefresh()
+            }
+        }
+        .onChange(of: pptSync.presentationName) { _, _ in
+            if model.showSlidePreviewPanel {
+                model.syncSlidePreviewDeckHints()
+                model.slidePreviewCapturer.triggerImmediateRefresh()
+            }
+        }
+        .onChange(of: pptSync.isSlideShowRunning) { _, _ in
+            if model.showSlidePreviewPanel {
+                model.syncSlidePreviewDeckHints()
+                model.slidePreviewCapturer.triggerImmediateRefresh()
             }
         }
     }
@@ -126,206 +173,28 @@ struct PresentationWorkspaceView: View {
             referenceDate: Date()
         )
 
-        return VStack(alignment: .leading, spacing: headerCollapsed ? 5 : 8) {
-            if headerCollapsed {
-                HStack(spacing: 8) {
-                    // Compact Countdown Clock
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(model.presentationTimerRunning ? paceColor : Color.secondary.opacity(0.4))
-                            .frame(width: 7, height: 7)
-                        Text(formatClock(remaining))
-                            .font(.system(size: 15, weight: .bold, design: .monospaced))
-                            .foregroundStyle(isOvertime ? .red : (model.presentationTimerRunning ? paceColor : .primary))
-                        Text("/ \(session.targetMinutes)분")
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal, 8).padding(.vertical, 3)
-                    .background((isOvertime ? Color.red : paceColor).opacity(0.10), in: RoundedRectangle(cornerRadius: 7))
+        let qCount = session.resolvedQuestionNotes.count
+        let checkedCount = session.checklist.filter(\.isChecked).count
 
-                    if model.presentationTimerRunning && model.listening {
-                        Button {
-                            model.stopPresentation()
-                        } label: {
-                            Label("정지", systemImage: "stop.fill").font(.caption2.weight(.semibold))
-                        }
-                        .controlSize(.small)
-                        .buttonStyle(.borderedProminent)
-                        .tint(.red)
-                    } else {
-                        Button {
-                            model.startPresentation()
-                        } label: {
-                            Label("발표 시작", systemImage: "play.circle.fill").font(.caption2.weight(.semibold))
-                        }
-                        .controlSize(.small)
-                        .buttonStyle(.borderedProminent)
-                        .tint(.purple)
-                        .disabled(model.starting || model.current?.archivedAt != nil)
-                    }
-
-                    Divider().frame(height: 16)
-
-                    // Mini PowerPoint Remote Strip
-                    HStack(spacing: 4) {
-                        Button {
-                            pptSync.perform(.previousSlide)
-                        } label: {
-                            Image(systemName: "chevron.left")
-                        }
-                        .controlSize(.small)
-                        .buttonStyle(.bordered)
-                        .disabled(pptSync.isSendingCommand)
-                        .help("PowerPoint 이전 슬라이드")
-
-                        Button {
-                            pptSync.perform(.bringToFront)
-                        } label: {
-                            HStack(spacing: 4) {
-                                Circle()
-                                    .fill(pptSync.isSlideShowRunning ? Color.green : (pptSync.connectedApp != nil ? Color.orange : Color.secondary.opacity(0.45)))
-                                    .frame(width: 6, height: 6)
-                                if let cur = pptSync.currentSlideNumber {
-                                    Text("PPT #\(cur)\(pptSync.totalSlides.map { "/\($0)" } ?? "")")
-                                        .font(.caption2.bold().monospacedDigit())
-                                } else {
-                                    Text("PPT 대기")
-                                        .font(.caption2.weight(.medium))
-                                }
-                            }
-                            .padding(.horizontal, 7).padding(.vertical, 3)
-                            .background(Color.orange.opacity(pptSync.connectedApp != nil ? 0.12 : 0.06), in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .help("PowerPoint 창 앞으로 가져오기")
-
-                        Button {
-                            pptSync.perform(.nextSlide)
-                        } label: {
-                            Image(systemName: "chevron.right")
-                        }
-                        .controlSize(.small)
-                        .buttonStyle(.borderedProminent)
-                        .tint(.orange)
-                        .disabled(pptSync.isSendingCommand)
-                        .help("PowerPoint 다음 슬라이드")
-
-                        if pptSync.isSlideShowRunning {
-                            Button {
-                                pptSync.perform(.endShow)
-                            } label: {
-                                Image(systemName: "stop.fill")
-                            }
-                            .controlSize(.small)
-                            .buttonStyle(.borderedProminent)
-                            .tint(.red)
-                            .disabled(pptSync.isSendingCommand)
-                            .help("슬라이드 쇼 종료")
-                        } else {
-                            Button {
-                                pptSync.perform(.startShowFromCurrent(pptSync.slideShowMode))
-                            } label: {
-                                Image(systemName: "play.rectangle.fill")
-                            }
-                            .controlSize(.small)
-                            .buttonStyle(.bordered)
-                            .tint(.orange)
-                            .disabled(pptSync.isSendingCommand)
-                            .help("현재 슬라이드부터 쇼 시작 (\(pptSync.slideShowMode.label))")
-                        }
-                    }
-
-                    Spacer(minLength: 4)
-
-                    if model.recordingQuestionNote {
-                        Button {
-                            model.stopAndSaveQuestionNoteRecording()
-                            rightTab = .questions
-                        } label: {
-                            Label("질문 저장", systemImage: "stop.circle.fill")
-                                .font(.caption2.weight(.bold))
-                        }
-                        .controlSize(.small)
-                        .buttonStyle(.borderedProminent)
-                        .tint(.red)
-                        .help("녹음 중인 질문기록 저장")
-                    } else {
-                        Button {
-                            model.captureRecentQuestionAsPostIt()
-                            rightTab = .questions
-                        } label: {
-                            Label("질문기록", systemImage: "pin.fill")
-                                .font(.caption2.weight(.semibold))
-                        }
-                        .controlSize(.small)
-                        .buttonStyle(.bordered)
-                        .tint(.orange)
-                        .disabled(model.current?.archivedAt != nil)
-                        .help("방금 들린 질문과 음성을 질문기록으로 저장 (⌥⌘Q)")
-                    }
-
-                    Button {
-                        model.togglePresentationQAMode()
-                    } label: {
-                        Label(session.inQAMode ? "발표 복귀" : "Q&A", systemImage: session.inQAMode ? "arrow.uturn.backward" : "bubble.left.and.exclamationmark.bubble.right.fill")
-                            .font(.caption2.weight(.semibold))
-                    }
-                    .controlSize(.small)
-                    .buttonStyle(.borderedProminent)
-                    .tint(session.inQAMode ? .teal : .indigo)
-
-                    Button {
-                        openWindow(id: "presenter-hud")
-                    } label: {
-                        Image(systemName: "macwindow.on.rectangle")
-                    }
-                    .controlSize(.small)
-                    .buttonStyle(.bordered)
-                    .help("플로팅 HUD 열기")
-
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.18)) { headerCollapsed = false }
-                    } label: {
-                        Label("발표 상단 펼치기", systemImage: "chevron.down")
-                            .font(.caption2.weight(.semibold))
-                            .padding(.horizontal, 7).padding(.vertical, 3)
-                            .background(Color.purple.opacity(0.12), in: Capsule())
-                            .foregroundStyle(.purple)
-                    }
-                    .buttonStyle(.plain)
-                    .help("발표 타이머 · Meet · PowerPoint 상단 컨트롤 모두 펼치기")
-                }
-
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.secondary.opacity(0.14))
-                        Capsule()
-                            .fill(paceColor.gradient)
-                            .frame(width: max(4, geo.size.width * progress))
-                            .animation(.easeInOut(duration: 0.35), value: progress)
-                    }
-                }
-                .frame(height: 4)
-            } else {
-            HStack(spacing: 10) {
-                // Big Countdown / Overtime Display
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(model.presentationTimerRunning ? paceColor : Color.secondary.opacity(0.4))
-                        .frame(width: 9, height: 9)
-                    Text(formatClock(remaining))
-                        .font(.system(size: 24, weight: .bold, design: .monospaced))
-                        .foregroundStyle(isOvertime ? .red : (model.presentationTimerRunning ? paceColor : .primary))
-                    Text("/ \(session.targetMinutes)분")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 10).padding(.vertical, 4)
-                .background((isOvertime ? Color.red : paceColor).opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
-
-                // Target Duration Picker
+        return VStack(alignment: .leading, spacing: headerExpanded ? 6 : 4) {
+            // Unified Primary Presentation Command Bar (replaces 4 stacked bars!)
+            HStack(spacing: 6) {
+                // Interactive Countdown Clock + Timer Menu
                 Menu {
+                    Section("타이머 제어") {
+                        Button {
+                            model.togglePresentationTimer()
+                        } label: {
+                            Label(model.presentationTimerRunning ? "타이머 일시정지" : "타이머만 시작", systemImage: model.presentationTimerRunning ? "pause.fill" : "play.fill")
+                        }
+                        Button {
+                            model.resetPresentationTimer()
+                        } label: {
+                            Label("타이머 초기화", systemImage: "arrow.counterclockwise")
+                        }
+                        .disabled(session.elapsedSeconds == 0 && !model.presentationTimerRunning)
+                    }
+                    Divider()
                     Section("발표 목표 시간") {
                         ForEach([5, 10, 15, 20, 30, 45, 60], id: \.self) { mins in
                             Button {
@@ -338,125 +207,326 @@ struct PresentationWorkspaceView: View {
                                 }
                             }
                         }
-                    }
-                    Divider()
-                    Button("+1분 늘리기") {
-                        model.updatePresentation { $0.targetMinutes = min(180, $0.targetMinutes + 1) }
-                    }
-                    Button("-1분 줄이기") {
-                        model.updatePresentation { $0.targetMinutes = max(1, $0.targetMinutes - 1) }
+                        Button("+1분 늘리기") {
+                            model.updatePresentation { $0.targetMinutes = min(180, $0.targetMinutes + 1) }
+                        }
+                        Button("-1분 줄이기") {
+                            model.updatePresentation { $0.targetMinutes = max(1, $0.targetMinutes - 1) }
+                        }
                     }
                 } label: {
-                    Label("목표", systemImage: "timer")
-                        .font(.caption.weight(.medium))
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(model.presentationTimerRunning ? paceColor : Color.secondary.opacity(0.4))
+                            .frame(width: 7, height: 7)
+                        Text(formatClock(remaining))
+                            .font(.system(size: 15, weight: .bold, design: .monospaced))
+                            .foregroundStyle(isOvertime ? .red : (model.presentationTimerRunning ? paceColor : .primary))
+                        Text("/ \(session.targetMinutes)분")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background((isOvertime ? Color.red : paceColor).opacity(0.11), in: RoundedRectangle(cornerRadius: 7))
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
-                .help("발표 목표 시간 설정")
-
-                // Independent Timer Controls
-                HStack(spacing: 4) {
-                    Button {
-                        model.togglePresentationTimer()
-                    } label: {
-                        Image(systemName: model.presentationTimerRunning ? "pause.fill" : "play.fill")
-                    }
-                    .controlSize(.small)
-                    .help(model.presentationTimerRunning ? "타이머 일시정지" : "타이머만 시작")
-
-                    Button {
-                        model.resetPresentationTimer()
-                    } label: {
-                        Image(systemName: "arrow.counterclockwise")
-                    }
-                    .controlSize(.small)
-                    .disabled(session.elapsedSeconds == 0 && !model.presentationTimerRunning)
-                    .help("타이머 초기화")
-                }
-
-                Divider().frame(height: 18)
+                .help("클릭하여 발표 목표 시간 설정 · 타이머 일시정지/초기화")
 
                 // Live WPM / CPM Gauge
                 paceGaugePill(metrics: paceMetrics)
 
-                Spacer(minLength: 6)
+                Divider().frame(height: 16)
 
-                // Screen-Share Privacy Toggle
+                // Compact PowerPoint Live Remote
+                HStack(spacing: 3) {
+                    Button {
+                        pptSync.perform(.previousSlide)
+                    } label: {
+                        Image(systemName: "chevron.left")
+                    }
+                    .controlSize(.small)
+                    .buttonStyle(.bordered)
+                    .disabled(pptSync.isSendingCommand)
+                    .help("PowerPoint 이전 슬라이드")
+
+                    Button {
+                        pptSync.perform(.bringToFront)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(pptSync.isSlideShowRunning ? Color.green : (pptSync.connectedApp != nil ? Color.orange : Color.secondary.opacity(0.45)))
+                                .frame(width: 6, height: 6)
+                            if let cur = pptSync.currentSlideNumber {
+                                Text("PPT #\(cur)\(pptSync.totalSlides.map { "/\($0)" } ?? "")")
+                                    .font(.caption2.bold().monospacedDigit())
+                            } else {
+                                Text("PPT 대기")
+                                    .font(.caption2.weight(.medium))
+                            }
+                        }
+                        .padding(.horizontal, 7).padding(.vertical, 3)
+                        .background(Color.orange.opacity(pptSync.connectedApp != nil ? 0.13 : 0.06), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help(pptSync.presentationName.map { "\($0) · 클릭하여 PowerPoint 창 앞으로 가져오기" } ?? "PowerPoint 창 앞으로 가져오기")
+
+                    Button {
+                        pptSync.perform(.nextSlide)
+                    } label: {
+                        Image(systemName: "chevron.right")
+                    }
+                    .controlSize(.small)
+                    .buttonStyle(.borderedProminent)
+                    .tint(.orange)
+                    .disabled(pptSync.isSendingCommand)
+                    .help("PowerPoint 다음 슬라이드")
+
+                    if pptSync.isSlideShowRunning {
+                        Button {
+                            pptSync.perform(.endShow)
+                        } label: {
+                            Label("쇼 종료", systemImage: "stop.fill")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .controlSize(.small)
+                        .buttonStyle(.borderedProminent)
+                        .tint(.red)
+                        .disabled(pptSync.isSendingCommand)
+                        .help("PowerPoint 슬라이드 쇼 종료 (Esc)")
+
+                        Button {
+                            pptSync.perform(.toggleBlackScreen)
+                        } label: {
+                            Image(systemName: pptSync.screenMode == .black ? "rectangle.fill" : "rectangle")
+                        }
+                        .controlSize(.small)
+                        .buttonStyle(.bordered)
+                        .tint(pptSync.screenMode == .black ? .primary : .secondary)
+                        .disabled(pptSync.isSendingCommand)
+                        .help("슬라이드 쇼 블랙 화면 전환")
+                    } else {
+                        Button {
+                            pptSync.perform(.startShowFromCurrent(pptSync.slideShowMode))
+                        } label: {
+                            Label("쇼 시작", systemImage: "play.rectangle.fill")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .controlSize(.small)
+                        .buttonStyle(.bordered)
+                        .tint(.orange)
+                        .disabled(pptSync.isSendingCommand)
+                        .help("현재 슬라이드부터 쇼 시작 (\(pptSync.slideShowMode.label))")
+                    }
+
+                    // Consolidated PPT & Meet Setup Menu
+                    Menu {
+                        Section("발표 준비 · 동기화") {
+                            Button {
+                                model.prepareGoogleMeetPresentation(browser: model.meetingTarget)
+                                openWindow(id: "presenter-hud")
+                            } label: {
+                                Label("Google Meet PPT 한 번에 준비", systemImage: "video.badge.checkmark")
+                            }
+                            Button {
+                                model.importPPTXPresentation()
+                                editingNotes = false
+                            } label: {
+                                Label("PPTX 파일 불러오기…", systemImage: "doc.richtext")
+                            }
+                            .disabled(model.current?.archivedAt != nil)
+                            Button {
+                                Task { await model.syncLinkedPPTNotes(force: true) }
+                            } label: {
+                                Label("PPT 발표자 메모 지금 가져오기", systemImage: "arrow.triangle.2.circlepath.doc.on.clipboard")
+                            }
+                            .disabled(pptSync.isImportingNotes || pptSync.isExportingNotes || model.current?.archivedAt != nil)
+                            Button {
+                                Task { await model.pushCueCardsToPPTNotes(slideIndex: nil, automatic: false) }
+                            } label: {
+                                Label("큐카드 메모 → PPT 노트에 반영", systemImage: "arrow.up.doc.on.clipboard")
+                            }
+                            .disabled(pptSync.isExportingNotes || pptSync.isImportingNotes || cards.isEmpty || model.current?.archivedAt != nil)
+                            if let card = activeCard {
+                                Button {
+                                    Task { await model.pushCueCardsToPPTNotes(slideIndex: card.index, automatic: false) }
+                                } label: {
+                                    Label("현재 슬라이드(#\(card.index + 1))만 PPT 노트에 반영", systemImage: "doc.badge.arrow.up")
+                                }
+                                .disabled(pptSync.isExportingNotes || pptSync.isImportingNotes || model.current?.archivedAt != nil)
+                            }
+                            Button {
+                                pptSync.refreshNow()
+                            } label: {
+                                Label("PowerPoint 연결 상태 새로고침", systemImage: "arrow.clockwise")
+                            }
+                        }
+
+                        Divider()
+
+                        Section("슬라이드 쇼 제어") {
+                            Button {
+                                pptSync.perform(.startShowFromBeginning(pptSync.slideShowMode))
+                            } label: {
+                                Label("처음부터 쇼 시작 (\(pptSync.slideShowMode.label))", systemImage: "play.rectangle.fill")
+                            }
+                            Button {
+                                pptSync.perform(.firstSlide)
+                            } label: {
+                                Label("첫 슬라이드로 이동", systemImage: "backward.end.fill")
+                            }
+                            Button {
+                                pptSync.perform(.lastSlide)
+                            } label: {
+                                Label("마지막 슬라이드로 이동", systemImage: "forward.end.fill")
+                            }
+                            if pptSync.isSlideShowRunning {
+                                Button {
+                                    pptSync.perform(.toggleWhiteScreen)
+                                } label: {
+                                    Label("화이트 화면 전환", systemImage: "sun.max")
+                                }
+                            }
+                            Picker("쇼 방식", selection: $pptSync.slideShowMode) {
+                                Text("창 모드 (Google Meet 추천)").tag(PPTSlideShowMode.windowed)
+                                Text("전체 화면 (프로젝터용)").tag(PPTSlideShowMode.fullScreen)
+                            }
+                        }
+
+                        Divider()
+
+                        Section("자동 연동 옵션") {
+                            Toggle("PPT 자동 연동", isOn: Binding(
+                                get: { pptSync.isEnabled },
+                                set: { pptSync.setEnabled($0) }
+                            ))
+                            Toggle("발표자 메모 자동 가져오기 (PPT → 앱)", isOn: $pptSync.autoImportNotes)
+                            Toggle("메모 수정 시 PPT 노트에 자동 반영 (앱 → PPT)", isOn: $pptSync.autoPushNotesToPPT)
+                            Toggle("큐카드 ↔ PPT 슬라이드 연동", isOn: $pptSync.autoSyncCueCardsToPPT)
+                        }
+
+                        Divider()
+
+                        Button {
+                            model.duplicatePresentationToNewConversation()
+                        } label: {
+                            Label("현재 발표 세트 복제", systemImage: "doc.on.doc")
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            if pptSync.isImportingNotes || pptSync.isExportingNotes {
+                                ProgressView().controlSize(.mini).scaleEffect(0.7)
+                            } else {
+                                Image(systemName: "slider.horizontal.below.rectangle")
+                                    .font(.caption2)
+                            }
+                            Text("PPT 도구")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .padding(.horizontal, 7).padding(.vertical, 3)
+                        .background(Color.indigo.opacity(0.10), in: Capsule())
+                        .foregroundStyle(.indigo)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("Google Meet 준비 · PPTX 불러오기 · 메모 동기화 · 슬라이드 쇼 상세 옵션")
+                }
+
+                Spacer(minLength: 4)
+
+                // Graphical Flow Map & Live Slide Screen Panel Toggles
+                if !session.inQAMode {
+                    Button {
+                        showFlowPanel.toggle()
+                    } label: {
+                        Label("플로우", systemImage: "point.topleft.down.to.point.bottomright.curvepath.fill")
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .controlSize(.small)
+                    .buttonStyle(.bordered)
+                    .tint(showFlowPanel ? .purple : .secondary)
+                    .help(showFlowPanel ? "발표 플로우 그래픽 패널 숨기기" : "스크립트 기반 발표 플로우 그래픽 패널 열기")
+
+                    Button {
+                        model.setSlidePreviewPanelVisible(!model.showSlidePreviewPanel)
+                    } label: {
+                        Label("슬라이드", systemImage: "play.rectangle.on.rectangle.fill")
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .controlSize(.small)
+                    .buttonStyle(.bordered)
+                    .tint(model.showSlidePreviewPanel ? .indigo : .secondary)
+                    .help(model.showSlidePreviewPanel ? "오른쪽 발표 슬라이드 화면 패널 숨기기" : "오른쪽에 실시간 발표 슬라이드 화면 패널 열기 (발표 시작 시 자동 표시)")
+                }
+
+                // Screen-Share Privacy Icon Toggle
                 Button {
                     model.hideFromScreenShare.toggle()
                 } label: {
-                    Label(
-                        model.hideFromScreenShare ? "공유 숨김 ON" : "화면 공유 숨기기",
-                        systemImage: model.hideFromScreenShare ? "eye.slash.fill" : "eye.slash"
-                    )
-                    .font(.caption.weight(.medium))
+                    Image(systemName: model.hideFromScreenShare ? "eye.slash.fill" : "eye.slash")
                 }
                 .controlSize(.small)
                 .buttonStyle(.bordered)
                 .tint(model.hideFromScreenShare ? .purple : .secondary)
-                .help("켜면 Zoom·Teams·Meet 화면 공유 시 청중에게 SpikDoum 창이 보이지 않습니다 (NSWindow.sharingType = .none)")
+                .help(model.hideFromScreenShare ? "화면 공유 숨김 ON (Zoom·Meet 공유에서 숨겨짐 · 클릭해 해제)" : "화면 공유 숨기기 켜기")
 
-                // Duplicate Presentation Deck
+                // Floating HUD Button
                 Button {
-                    model.duplicatePresentationToNewConversation()
+                    openWindow(id: "presenter-hud")
                 } label: {
-                    Label("세트 복제", systemImage: "doc.on.doc")
-                        .font(.caption.weight(.medium))
+                    Image(systemName: "macwindow.on.rectangle")
                 }
                 .controlSize(.small)
-                .help("현재 발표 타이머·큐카드·체크리스트를 새 리허설/실전 대화로 복제")
+                .buttonStyle(.bordered)
+                .help("카메라 아래 플로팅 HUD 열기 (Google Meet 화면 공유 자동 숨김)")
 
-                // One-Click Question Record Capture (Audio + STT + Translation)
+                // One-Click Question Record Button
                 if model.recordingQuestionNote {
                     Button {
                         model.stopAndSaveQuestionNoteRecording()
                         rightTab = .questions
                     } label: {
-                        Label("질문 저장 (\(model.recordingQuestionSeconds)초)", systemImage: "stop.circle.fill")
-                            .font(.caption.weight(.semibold).monospacedDigit())
+                        Label("저장 (\(model.recordingQuestionSeconds)초)", systemImage: "stop.circle.fill")
+                            .font(.caption2.weight(.bold).monospacedDigit())
                     }
                     .controlSize(.small)
                     .buttonStyle(.borderedProminent)
                     .tint(.red)
-                    .help("녹음 중인 질문의 음성과 내용을 질문기록으로 저장합니다")
+                    .help("녹음 중인 질문기록 저장")
                 } else {
                     Button {
                         model.captureRecentQuestionAsPostIt()
                         rightTab = .questions
                     } label: {
-                        let qCount = session.resolvedQuestionNotes.count
-                        Label(qCount > 0 ? "질문기록 (\(qCount))" : "질문기록", systemImage: "pin.fill")
-                            .font(.caption.weight(.semibold))
+                        Label(qCount > 0 ? "질문 (\(qCount))" : "질문기록", systemImage: "pin.fill")
+                            .font(.caption2.weight(.semibold))
                     }
                     .controlSize(.small)
                     .buttonStyle(.bordered)
                     .tint(.orange)
                     .disabled(model.current?.archivedAt != nil)
-                    .help("방금 들린 질문의 음성과 내용을 질문기록으로 즉시 저장합니다 (⌥⌘Q)")
+                    .help("방금 들린 질문과 음성을 질문기록으로 저장 (⌥⌘Q)")
                 }
 
                 // Q&A Mode Toggle
                 Button {
                     model.togglePresentationQAMode()
                 } label: {
-                    Label(
-                        session.inQAMode ? "발표로 복귀" : "Q&A 전환",
-                        systemImage: session.inQAMode ? "arrow.uturn.backward" : "bubble.left.and.exclamationmark.bubble.right.fill"
-                    )
-                    .font(.caption.weight(.semibold))
+                    Label(session.inQAMode ? "발표 복귀" : "Q&A", systemImage: session.inQAMode ? "arrow.uturn.backward" : "bubble.left.and.exclamationmark.bubble.right.fill")
+                        .font(.caption2.weight(.semibold))
                 }
                 .controlSize(.small)
                 .buttonStyle(.borderedProminent)
                 .tint(session.inQAMode ? .teal : .indigo)
-                .help("청중 질문(Mac 재생음) + 내 마이크 동시 청취 및 AI 답변 코치로 즉시 전환")
+                .help("청중 질문(Mac 재생음) + 내 마이크 동시 청취 및 AI 답변 코치로 전환")
 
-                // One-Click Presentation Start (Timer + Listening)
+                // Presentation Start / Stop
                 if model.presentationTimerRunning && model.listening {
                     Button {
                         model.stopPresentation()
                     } label: {
                         Label("발표 정지", systemImage: "stop.fill")
-                            .font(.caption.weight(.semibold))
+                            .font(.caption2.weight(.semibold))
                     }
                     .controlSize(.small)
                     .buttonStyle(.borderedProminent)
@@ -466,7 +536,7 @@ struct PresentationWorkspaceView: View {
                         model.startPresentation()
                     } label: {
                         Label("발표 시작", systemImage: "play.circle.fill")
-                            .font(.caption.weight(.semibold))
+                            .font(.caption2.weight(.semibold))
                     }
                     .controlSize(.small)
                     .buttonStyle(.borderedProminent)
@@ -475,80 +545,24 @@ struct PresentationWorkspaceView: View {
                     .help("타이머와 실시간 STT 듣기를 동시에 시작합니다")
                 }
 
+                // Expand / Collapse Extra PPT Remote Details
                 Button {
-                    withAnimation(.easeInOut(duration: 0.18)) { headerCollapsed = true }
+                    withAnimation(.easeInOut(duration: 0.16)) { headerExpanded.toggle() }
                 } label: {
-                    Image(systemName: "chevron.up")
-                        .font(.caption.weight(.semibold))
+                    Image(systemName: headerExpanded ? "chevron.up" : "chevron.down")
+                        .font(.caption2.weight(.semibold))
                 }
                 .controlSize(.small)
                 .buttonStyle(.bordered)
-                .help("발표 상단 컨트롤 접기 · 큐카드와 체크리스트 넓게 보기")
+                .help(headerExpanded ? "상세 리모컨 접기 · 아래 공간 최대화" : "PowerPoint 상세 리모컨 · 섹션 시간 정보 펼치기")
             }
 
-            // Google Meet + PPT Sharing Quick Workflow Bar
-            HStack(spacing: 8) {
-                Button {
-                    model.prepareGoogleMeetPresentation(browser: model.meetingTarget)
-                    openWindow(id: "presenter-hud")
-                } label: {
-                    Label("Google Meet PPT 준비", systemImage: "video.badge.checkmark")
-                        .font(.caption.weight(.semibold))
-                }
-                .controlSize(.small)
-                .buttonStyle(.borderedProminent)
-                .tint(.teal)
-                .help("Chrome(Meet) 청중 소리 + 내 마이크 · 화면 공유 숨김 ON · PPT 슬라이드 자동 연동 · 카메라 아래 플로팅 HUD를 한 번에 실행합니다")
-
-                Button {
-                    model.importPPTXPresentation()
-                    editingNotes = false
-                } label: {
-                    Label("PPTX 불러오기", systemImage: "doc.richtext")
-                        .font(.caption.weight(.medium))
-                }
-                .controlSize(.small)
-                .disabled(model.current?.archivedAt != nil)
-                .help("PowerPoint(.pptx) 파일에서 슬라이드 제목·본문·발표자 노트를 큐카드로 자동 불러옵니다")
-
-                Button {
-                    pptSync.setEnabled(!pptSync.isEnabled)
-                } label: {
-                    Label(
-                        pptSync.isEnabled ? pptSync.statusLabel : "PPT 자동 연동",
-                        systemImage: pptSync.isEnabled ? "link.circle.fill" : "link.circle"
-                    )
-                    .font(.caption.weight(.medium))
-                }
-                .controlSize(.small)
-                .buttonStyle(.bordered)
-                .tint(pptSync.connectedApp != nil ? .green : (pptSync.isEnabled ? .indigo : .secondary))
-                .help("Microsoft PowerPoint 또는 Keynote에서 슬라이드를 넘기면 SpikDoum 큐카드도 자동으로 따라 넘어갑니다")
-
-                Button {
-                    openWindow(id: "presenter-hud")
-                } label: {
-                    Label("플로팅 HUD", systemImage: "macwindow.on.rectangle")
-                        .font(.caption.weight(.medium))
-                }
-                .controlSize(.small)
-                .help("웹캠 바로 아래에 항상 위로 뜨고 Google Meet 화면 공유에는 보이지 않는 미니 프레젠터 HUD를 엽니다")
-
-                Spacer(minLength: 4)
-
-                Text("팁: Google Meet에서는 ‘창 공유’로 PowerPoint 창만 공유하고, 플로팅 HUD를 카메라 아래 두면 시선이 자연스럽습니다.")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+            if headerExpanded {
+                powerPointRemoteBar
             }
-            .padding(.horizontal, 8).padding(.vertical, 5)
-            .background(Color.teal.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
 
-            // PowerPoint / Keynote Direct Presentation Remote Bar
-            powerPointRemoteBar
-
-            // Traffic-Light Pace Progress Bar + Active Section Timing
-            VStack(spacing: 4) {
+            // Thin Traffic-Light Pace Progress Line (+ Optional Section Details when Expanded)
+            VStack(spacing: 3) {
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
                         Capsule().fill(Color.secondary.opacity(0.14))
@@ -558,43 +572,45 @@ struct PresentationWorkspaceView: View {
                             .animation(.easeInOut(duration: 0.35), value: progress)
                     }
                 }
-                .frame(height: 6)
+                .frame(height: 3.5)
+                .help("발표 목표 시간 진행률 (우측 ▾ 버튼으로 상세 경과·섹션 시간 표시)")
 
-                HStack(spacing: 12) {
-                    Text(isOvertime ? "목표 시간 초과 (+\(formatDuration(abs(remaining))))" : "경과 \(formatDuration(elapsed)) · 남은 시간 \(formatDuration(remaining))")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(isOvertime ? .red : .secondary)
+                if headerExpanded {
+                    HStack(spacing: 12) {
+                        Text(isOvertime ? "목표 시간 초과 (+\(formatDuration(abs(remaining))))" : "경과 \(formatDuration(elapsed)) · 남은 시간 \(formatDuration(remaining))")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(isOvertime ? .red : .secondary)
 
-                    if let card = activeCard {
-                        let cardSpent = session.sectionElapsed[card.id] ?? 0
-                        if let planned = card.targetSeconds {
-                            let cardRemaining = planned - cardSpent
-                            Text("현재 섹션 ‘\(card.title)’: \(formatDuration(cardSpent)) / \(formatDuration(planned)) (\(cardRemaining >= 0 ? "여유 \(formatDuration(cardRemaining))" : "초과 +\(formatDuration(abs(cardRemaining)))"))")
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(cardRemaining < 0 ? .orange : .secondary)
-                                .lineLimit(1)
-                        } else {
-                            Text("현재 섹션 ‘\(card.title)’: \(formatDuration(cardSpent))")
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                        if let card = activeCard {
+                            let cardSpent = session.sectionElapsed[card.id] ?? 0
+                            if let planned = card.targetSeconds {
+                                let cardRemaining = planned - cardSpent
+                                Text("현재 섹션 ‘\(card.title)’: \(formatDuration(cardSpent)) / \(formatDuration(planned)) (\(cardRemaining >= 0 ? "여유 \(formatDuration(cardRemaining))" : "초과 +\(formatDuration(abs(cardRemaining)))"))")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(cardRemaining < 0 ? .orange : .secondary)
+                                    .lineLimit(1)
+                            } else {
+                                Text("현재 섹션 ‘\(card.title)’: \(formatDuration(cardSpent))")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
                         }
-                    }
 
-                    Spacer()
+                        Spacer()
 
-                    let checkedCount = session.checklist.filter(\.isChecked).count
-                    if !session.checklist.isEmpty {
-                        Text("필수 포인트 \(checkedCount)/\(session.checklist.count)")
-                            .font(.caption2.bold())
-                            .foregroundStyle(checkedCount == session.checklist.count ? .green : .purple)
+                        if !session.checklist.isEmpty {
+                            Text("필수 포인트 \(checkedCount)/\(session.checklist.count)")
+                                .font(.caption2.bold())
+                                .foregroundStyle(checkedCount == session.checklist.count ? .green : .purple)
+                        }
                     }
                 }
             }
-            }
         }
-        .padding(headerCollapsed ? 8 : 12)
-        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: headerCollapsed ? 9 : 12))
+        .padding(.horizontal, 9)
+        .padding(.vertical, headerExpanded ? 8 : 6)
+        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 9))
     }
 
     private var powerPointRemoteBar: some View {
@@ -772,23 +788,47 @@ struct PresentationWorkspaceView: View {
                 if pptSync.isImportingNotes {
                     HStack(spacing: 4) {
                         ProgressView().controlSize(.mini).scaleEffect(0.75)
-                        Text("메모 가져오는 중…").font(.caption2.weight(.medium))
+                        Text("가져오는 중…").font(.caption2.weight(.medium))
                     }
                 } else {
-                    Label("PPT 메모 동기화", systemImage: "arrow.triangle.2.circlepath.doc.on.clipboard")
+                    Label("PPT 가져오기", systemImage: "arrow.triangle.2.circlepath.doc.on.clipboard")
                         .font(.caption2.weight(.semibold))
                 }
             }
             .controlSize(.small)
             .buttonStyle(.bordered)
             .tint(.indigo)
-            .disabled(pptSync.isImportingNotes || model.current?.archivedAt != nil)
+            .disabled(pptSync.isImportingNotes || pptSync.isExportingNotes || model.current?.archivedAt != nil)
             .help("열려 있는 PowerPoint / Keynote의 최신 발표자 메모(저장 전 수정본 포함)를 즉시 가져옵니다")
 
-            Toggle("자동 메모", isOn: $pptSync.autoImportNotes)
+            Button {
+                Task { await model.pushCueCardsToPPTNotes(slideIndex: nil, automatic: false) }
+            } label: {
+                if pptSync.isExportingNotes {
+                    HStack(spacing: 4) {
+                        ProgressView().controlSize(.mini).scaleEffect(0.75)
+                        Text("반영 중…").font(.caption2.weight(.medium))
+                    }
+                } else {
+                    Label("PPT 노트에 반영", systemImage: "arrow.up.doc.on.clipboard")
+                        .font(.caption2.weight(.semibold))
+                }
+            }
+            .controlSize(.small)
+            .buttonStyle(.bordered)
+            .tint(.orange)
+            .disabled(pptSync.isExportingNotes || pptSync.isImportingNotes || cards.isEmpty || model.current?.archivedAt != nil)
+            .help("SpikDoum에서 수정한 큐카드 메모를 열려 있는 PowerPoint / Keynote 발표자 노트에 바로 반영합니다")
+
+            Toggle("자동 가져오기", isOn: $pptSync.autoImportNotes)
                 .toggleStyle(.checkbox)
                 .font(.caption2)
                 .help("PowerPoint 발표 모드 진입 또는 슬라이드 쇼 시작 시 연결된 PPT의 발표자 메모를 자동으로 가져옵니다")
+
+            Toggle("PPT 자동 반영", isOn: $pptSync.autoPushNotesToPPT)
+                .toggleStyle(.checkbox)
+                .font(.caption2)
+                .help("큐카드나 메모 편집에서 내용을 수정하면 열려 있는 PowerPoint 발표자 노트에 자동으로 반영합니다")
 
             Toggle("카드↔PPT", isOn: $pptSync.autoSyncCueCardsToPPT)
                 .toggleStyle(.checkbox)
@@ -845,7 +885,11 @@ struct PresentationWorkspaceView: View {
     private var cueCardColumn: some View {
         let fontBinding = Binding<Double>(
             get: { session.cueCardFontSize },
-            set: { newVal in model.updatePresentation { $0.cueCardFontSize = newVal } }
+            set: { newVal in
+                let clamped = min(36, max(12, newVal))
+                UserDefaults.standard.set(clamped, forKey: "presentationCueCardFontSizeV1")
+                model.updatePresentation { $0.cueCardFontSize = clamped }
+            }
         )
 
         return VStack(alignment: .leading, spacing: 10) {
@@ -889,10 +933,6 @@ struct PresentationWorkspaceView: View {
 
                 Spacer()
 
-                if !editingNotes {
-                    PanelFontButton(title: "큐카드 글자 크기", value: fontBinding, range: 14...34, defaultValue: 20)
-                }
-
                 if model.compressingCueCards {
                     ProgressView().controlSize(.small)
                 }
@@ -919,7 +959,7 @@ struct PresentationWorkspaceView: View {
             if editingNotes {
                 notesEditorView
             } else {
-                cueCardPresentationView
+                cueCardPresentationView(fontBinding: fontBinding)
             }
         }
     }
@@ -927,19 +967,54 @@ struct PresentationWorkspaceView: View {
     private var notesEditorView: some View {
         let notesBinding = Binding<String>(
             get: { session.notesMarkdown },
-            set: { text in model.updatePresentation { $0.notesMarkdown = text } }
+            set: { text in model.updatePresentationNotesMarkdown(text) }
         )
         return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Label("작성 팁:", systemImage: "info.circle")
                     .font(.caption2.bold()).foregroundStyle(.secondary)
-                Text("`# 섹션 제목 [2분]` 으로 카드 분할 · `- 핵심 문장` · `> 한국어 의도/무대 팁`")
+                Text("`# 섹션 제목 [2분]` 카드 분할 · `- 핵심 문장` · `> 무대 팁`")
                     .font(.caption2).foregroundStyle(.secondary)
-                Spacer()
-                Text("카드 \(cards.count)장 미리보기")
+                    .lineLimit(1)
+                Text("카드 \(cards.count)장")
                     .font(.caption2.bold()).foregroundStyle(.purple)
+                    .fixedSize()
+
+                Spacer(minLength: 4)
+
+                if let pushSummary = pptSync.lastNotesPushSummary, !pushSummary.isEmpty {
+                    Label(pushSummary, systemImage: "checkmark.circle.fill")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.green)
+                        .lineLimit(1)
+                }
+
+                Toggle("PPT 자동 반영", isOn: $pptSync.autoPushNotesToPPT)
+                    .toggleStyle(.checkbox)
+                    .font(.caption2.weight(.medium))
+                    .fixedSize()
+                    .help("메모 편집을 멈추면 1.4초 뒤 열려 있는 PowerPoint / Keynote 발표자 노트에 변경된 슬라이드만 자동으로 반영합니다")
+
+                Button {
+                    Task { await model.pushCueCardsToPPTNotes(slideIndex: nil, automatic: false) }
+                } label: {
+                    if pptSync.isExportingNotes {
+                        HStack(spacing: 4) {
+                            ProgressView().controlSize(.mini).scaleEffect(0.7)
+                            Text("반영 중…").font(.caption2.weight(.semibold))
+                        }
+                    } else {
+                        Label("PPT 노트에 반영", systemImage: "arrow.up.doc.on.clipboard")
+                            .font(.caption2.weight(.semibold))
+                    }
+                }
+                .controlSize(.small)
+                .buttonStyle(.borderedProminent)
+                .tint(.orange)
+                .disabled(pptSync.isExportingNotes || pptSync.isImportingNotes || cards.isEmpty || model.current?.archivedAt != nil)
+                .help("수정된 발표 메모를 열려 있는 PowerPoint / Keynote 발표자 노트에 즉시 반영합니다 (반영 후 PowerPoint에서 ⌘S로 저장)")
             }
-            .padding(.horizontal, 8).padding(.vertical, 4)
+            .padding(.horizontal, 8).padding(.vertical, 5)
             .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
 
             TextEditor(text: notesBinding)
@@ -951,154 +1026,1145 @@ struct PresentationWorkspaceView: View {
         }
     }
 
-    private var cueCardPresentationView: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            // Section Strip
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(cards) { card in
-                        let isSelected = card.index == activeIndex
-                        let spent = session.sectionElapsed[card.id] ?? 0
-                        let isSectionOver = card.targetSeconds.map { spent > $0 } ?? false
-                        Button {
-                            selectCard(at: card.index)
-                        } label: {
-                            HStack(spacing: 4) {
-                                Text("\(card.index + 1). \(card.title)")
-                                    .font(.caption.weight(isSelected ? .bold : .medium))
-                                    .lineLimit(1)
-                                if let mins = card.targetMinutes {
-                                    Text(mins == floor(mins) ? "\(Int(mins))분" : String(format: "%.1f분", mins))
-                                        .font(.caption2.monospacedDigit())
-                                        .opacity(0.8)
-                                }
+    private func displayCardChipTitle(for card: PresentationCueCard) -> String {
+        let numPrefix = "\(card.index + 1)."
+        if card.title.hasPrefix(numPrefix) {
+            return card.title
+        }
+        return "\(card.index + 1). \(card.title)"
+    }
+
+    private func cueCardStripChip(
+        card: PresentationCueCard,
+        chipStatus: CuePointCoverageStatus,
+        isSelected: Bool,
+        isSectionOver: Bool
+    ) -> some View {
+        let isChipMentioned = chipStatus == .mentioned
+        let isChipPartial = chipStatus == .partial
+        let bgColor: Color = {
+            if isSelected {
+                if isSectionOver { return .orange }
+                return isChipMentioned ? .green : .purple
+            }
+            if isChipMentioned { return Color.green.opacity(0.12) }
+            if isChipPartial { return Color.orange.opacity(0.11) }
+            return Color.secondary.opacity(0.10)
+        }()
+        let borderColor: Color = {
+            guard !isSelected else { return .clear }
+            if isChipMentioned { return Color.green.opacity(0.32) }
+            if isChipPartial { return Color.orange.opacity(0.30) }
+            return .clear
+        }()
+        let fgColor: Color = isSelected ? .white : (isSectionOver ? .orange : .primary)
+
+        return Button {
+            selectCard(at: card.index)
+        } label: {
+            HStack(spacing: 4) {
+                if cueCardTrackSpeech {
+                    if isChipMentioned {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.caption2)
+                            .foregroundStyle(isSelected ? Color.white : Color.green)
+                    } else if isChipPartial {
+                        Image(systemName: "circle.lefthalf.filled")
+                            .font(.caption2)
+                            .foregroundStyle(isSelected ? Color.white : Color.orange)
+                    }
+                }
+                Text(displayCardChipTitle(for: card))
+                    .font(.caption.weight(isSelected ? .bold : .medium))
+                    .lineLimit(1)
+                if let mins = card.targetMinutes {
+                    Text(mins == floor(mins) ? "\(Int(mins))분" : String(format: "%.1f분", mins))
+                        .font(.caption2.monospacedDigit())
+                        .opacity(0.85)
+                }
+            }
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .background(bgColor, in: Capsule())
+            .overlay(Capsule().strokeBorder(borderColor, lineWidth: 0.8))
+            .foregroundStyle(fgColor)
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            if cueCardTrackSpeech {
+                Button {
+                    model.toggleCueCardMentioned(cardID: card.id, currentlyMentioned: isChipMentioned)
+                } label: {
+                    Label(
+                        isChipMentioned ? "미언급으로 되돌리기" : "언급 완료로 표시",
+                        systemImage: isChipMentioned ? "arrow.uturn.backward.circle" : "checkmark.circle.fill"
+                    )
+                }
+            }
+        }
+    }
+
+    private func cueCardPresentationView(fontBinding: Binding<Double>) -> some View {
+        let preparedCorpus: CueCardSpeechTracker.PreparedCorpus = {
+            guard cueCardTrackSpeech, let convo = model.displayConversation else {
+                return CueCardSpeechTracker.prepareCorpus("")
+            }
+            let text = CueCardSpeechTracker.presenterSpokenCorpus(
+                transcript: convo.transcript,
+                spans: convo.transcriptSpans,
+                translations: convo.translations,
+                liveInterim: nil
+            )
+            return CueCardSpeechTracker.prepareCorpus(text)
+        }()
+        let autoMentioned = session.resolvedAutoMentionedCues
+        let manualOverrides = session.resolvedSpokenCueOverrides
+        let coverageByCardID: [String: CueCardCoverageSummary] = {
+            guard cueCardTrackSpeech else { return [:] }
+            var map: [String: CueCardCoverageSummary] = [:]
+            map.reserveCapacity(cards.count)
+            for card in cards {
+                map[card.id] = CueCardSpeechTracker.evaluate(
+                    card: card,
+                    corpus: preparedCorpus,
+                    autoMentioned: autoMentioned,
+                    manualOverrides: manualOverrides
+                )
+            }
+            return map
+        }()
+        let mentionedCardCount = cards.filter { coverageByCardID[$0.id]?.isCardMentioned == true }.count
+        let unmentionedCardCount = max(0, cards.count - mentionedCardCount)
+        let displayedStripCards: [PresentationCueCard] = {
+            guard showOnlyUnmentionedCues, cueCardTrackSpeech else { return cards }
+            let filtered = cards.filter { $0.index == activeIndex || coverageByCardID[$0.id]?.isCardMentioned != true }
+            return filtered.isEmpty ? cards : filtered
+        }()
+        let nextUnmentionedCard: PresentationCueCard? = {
+            guard cueCardTrackSpeech else { return nil }
+            if let after = cards.first(where: { $0.index > activeIndex && coverageByCardID[$0.id]?.isCardMentioned != true }) {
+                return after
+            }
+            return cards.first(where: { $0.index < activeIndex && coverageByCardID[$0.id]?.isCardMentioned != true })
+        }()
+
+        return VStack(alignment: .leading, spacing: 10) {
+            // Auto-Scrolling Section Strip with Card-Unit Coverage Indicators
+            HStack(spacing: 6) {
+                if cueCardTrackSpeech && !cards.isEmpty {
+                    let allMentioned = mentionedCardCount == cards.count
+                    Label("\(mentionedCardCount)/\(cards.count)", systemImage: allMentioned ? "checkmark.seal.fill" : "checkmark.circle")
+                        .font(.caption2.bold().monospacedDigit())
+                        .padding(.horizontal, 8).padding(.vertical, 5)
+                        .background(
+                            (allMentioned ? Color.green : (mentionedCardCount > 0 ? Color.teal : Color.secondary)).opacity(0.13),
+                            in: Capsule()
+                        )
+                        .foregroundStyle(allMentioned ? .green : (mentionedCardCount > 0 ? .teal : .secondary))
+                        .help("전체 큐카드 중 언급 완료된 카드 수")
+                }
+
+                ScrollViewReader { stripProxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(displayedStripCards) { card in
+                                let isSelected = card.index == activeIndex
+                                let spent = session.sectionElapsed[card.id] ?? 0
+                                let isSectionOver = card.targetSeconds.map { spent > $0 } ?? false
+                                let chipStatus = coverageByCardID[card.id]?.cardStatus ?? .unmentioned
+                                cueCardStripChip(
+                                    card: card,
+                                    chipStatus: chipStatus,
+                                    isSelected: isSelected,
+                                    isSectionOver: isSectionOver
+                                )
+                                .id(card.id)
                             }
-                            .padding(.horizontal, 10).padding(.vertical, 5)
-                            .background(
-                                isSelected
-                                    ? (isSectionOver ? Color.orange : Color.purple)
-                                    : Color.secondary.opacity(0.10),
-                                in: Capsule()
-                            )
-                            .foregroundStyle(isSelected ? Color.white : (isSectionOver ? Color.orange : Color.primary))
                         }
-                        .buttonStyle(.plain)
+                        .padding(.vertical, 1)
+                    }
+                    .onChange(of: activeIndex) { _, newIdx in
+                        if cards.indices.contains(newIdx) {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                stripProxy.scrollTo(cards[newIdx].id, anchor: .center)
+                            }
+                        }
+                        focusedCueBlockID = nil
+                        if quickEditingCardIndex != nil {
+                            quickEditingCardIndex = nil
+                        }
                     }
                 }
             }
 
-            // Main Cue Card Surface
+            // Main High-Readability Cue Card Surface
             if let card = activeCard {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        HStack(alignment: .firstTextBaseline) {
-                            Text("CARD \(card.index + 1) / \(cards.count)")
-                                .font(.caption.bold())
-                                .padding(.horizontal, 8).padding(.vertical, 3)
-                                .background(Color.purple.opacity(0.14), in: Capsule())
-                                .foregroundStyle(.purple)
-                            Text(card.title)
-                                .font(.system(size: max(18, session.cueCardFontSize + 2), weight: .bold))
-                            Spacer()
-                            if let planned = card.targetSeconds {
-                                let spent = session.sectionElapsed[card.id] ?? 0
-                                let over = spent > planned
-                                Label("\(formatDuration(spent)) / \(formatDuration(planned))", systemImage: "clock")
-                                    .font(.caption.monospacedDigit().bold())
-                                    .foregroundStyle(over ? .orange : .secondary)
+                let formatted = CueCardReadabilityFormatter.format(card)
+                let coverage: CueCardCoverageSummary? = cueCardTrackSpeech ? coverageByCardID[card.id] : nil
+                let cardStatus = coverage?.cardStatus ?? .unmentioned
+                let isCardMentioned = cardStatus == .mentioned
+                let isCardPartial = cardStatus == .partial
+                let effectiveFilter: CueCardLanguageFilter = formatted.isBilingual ? cueCardLanguageFilter : .all
+                let visibleBlocks = formatted.filteredBlocks(languageFilter: effectiveFilter)
+                let cuePointIDs = visibleBlocks.filter(\.isCuePoint).map(\.id)
+                let activeCueID: String? = {
+                    if let current = focusedCueBlockID, cuePointIDs.contains(current) {
+                        return current
+                    }
+                    if cueCardFocusMode {
+                        return cuePointIDs.first
+                    }
+                    return nil
+                }()
+                let activeCueIdx = activeCueID.flatMap { cuePointIDs.firstIndex(of: $0) }
+                let spacing = cueCardSpacingMode
+
+                VStack(alignment: .leading, spacing: 0) {
+                    // Tier 1: Compact Status + Card-Unit Coverage Toggle + Readability Controls Bar
+                    HStack(spacing: 6) {
+                        Text("SLIDE \(card.index + 1) / \(cards.count)")
+                            .font(.caption2.bold().monospacedDigit())
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background((isCardMentioned ? Color.green : Color.purple).opacity(0.15), in: Capsule())
+                            .foregroundStyle(isCardMentioned ? .green : .purple)
+
+                        // Card-Unit Speech Coverage Pill (clickable to toggle this entire cue card mentioned/unmentioned)
+                        if cueCardTrackSpeech {
+                            Button {
+                                model.toggleCueCardMentioned(cardID: card.id, currentlyMentioned: isCardMentioned)
+                            } label: {
+                                if isCardMentioned {
+                                    Label("언급 완료", systemImage: "checkmark.circle.fill")
+                                        .font(.caption2.bold())
+                                        .padding(.horizontal, 8).padding(.vertical, 3)
+                                        .background(Color.green.opacity(0.15), in: Capsule())
+                                        .foregroundStyle(.green)
+                                } else if isCardPartial {
+                                    Label("언급 중", systemImage: "waveform")
+                                        .font(.caption2.bold())
+                                        .padding(.horizontal, 8).padding(.vertical, 3)
+                                        .background(Color.orange.opacity(0.15), in: Capsule())
+                                        .foregroundStyle(.orange)
+                                } else {
+                                    Label("미언급", systemImage: "circle")
+                                        .font(.caption2.weight(.semibold))
+                                        .padding(.horizontal, 8).padding(.vertical, 3)
+                                        .background(Color.secondary.opacity(0.10), in: Capsule())
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .help(
+                                isCardMentioned
+                                    ? "이 큐카드는 언급 완료 상태입니다 · 클릭하면 미언급으로 되돌립니다"
+                                    : (isCardPartial
+                                        ? "이 큐카드 내용을 언급하는 중입니다 · 클릭하면 카드 전체를 언급 완료로 표시합니다"
+                                        : "아직 언급되지 않은 큐카드입니다 · 클릭하면 카드 전체를 언급 완료로 표시합니다")
+                            )
+                        }
+
+                        if let planned = card.targetSeconds {
+                            let spent = session.sectionElapsed[card.id] ?? 0
+                            let over = spent > planned
+                            Label("\(formatDuration(spent)) / \(formatDuration(planned))", systemImage: "clock")
+                                .font(.caption2.monospacedDigit().bold())
+                                .padding(.horizontal, 7).padding(.vertical, 3)
+                                .background((over ? Color.orange : Color.secondary).opacity(0.11), in: Capsule())
+                                .foregroundStyle(over ? .orange : .secondary)
+                        } else if formatted.estimatedReadSeconds >= 5 {
+                            Label("예상 ~\(formatEstimatedReadTime(formatted.estimatedReadSeconds))", systemImage: "timer")
+                                .font(.caption2.monospacedDigit())
+                                .padding(.horizontal, 7).padding(.vertical, 3)
+                                .background(Color.secondary.opacity(0.09), in: Capsule())
+                                .foregroundStyle(.secondary)
+                                .help("현재 카드 텍스트 분량 기준 예상 낭독 시간")
+                        }
+
+                        Spacer(minLength: 4)
+
+                        // Quick Inline Edit Button (edit this slide's notes right inside the cue card & push to PPT)
+                        let isQuickEditingThisCard = (quickEditingCardIndex == card.index)
+                        Button {
+                            if isQuickEditingThisCard {
+                                NSApp.keyWindow?.makeFirstResponder(nil)
+                                quickEditingCardIndex = nil
+                            } else {
+                                quickEditingCardIndex = card.index
+                            }
+                        } label: {
+                            Label(
+                                isQuickEditingThisCard ? "수정 닫기" : "빠른 수정",
+                                systemImage: isQuickEditingThisCard ? "xmark.circle.fill" : "square.and.pencil"
+                            )
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 7).padding(.vertical, 3)
+                            .background(isQuickEditingThisCard ? Color.orange : Color.orange.opacity(0.11), in: Capsule())
+                            .foregroundStyle(isQuickEditingThisCard ? .white : .orange)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(model.current?.archivedAt != nil)
+                        .help("이 슬라이드의 발표 메모를 큐카드 안에서 바로 수정하고 PowerPoint 노트에 반영합니다")
+
+                        // Card-Unit "Unmentioned Cards" Filter + Quick Jump
+                        if cueCardTrackSpeech && cards.count > 1 {
+                            if isCardMentioned, let nextUnmentioned = nextUnmentionedCard {
+                                Button {
+                                    selectCard(at: nextUnmentioned.index)
+                                } label: {
+                                    Label("다음 미언급 #\(nextUnmentioned.index + 1)", systemImage: "arrow.right.circle.fill")
+                                        .font(.caption2.weight(.semibold))
+                                        .padding(.horizontal, 7).padding(.vertical, 3)
+                                        .background(Color.orange.opacity(0.14), in: Capsule())
+                                        .foregroundStyle(.orange)
+                                }
+                                .buttonStyle(.plain)
+                                .help("아직 언급하지 않은 다음 큐카드로 바로 이동합니다")
+                            }
+
+                            Button {
+                                showOnlyUnmentionedCues.toggle()
+                            } label: {
+                                Label(
+                                    showOnlyUnmentionedCues ? "미언급 카드 ON" : "미언급 카드 (\(unmentionedCardCount))",
+                                    systemImage: showOnlyUnmentionedCues ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle"
+                                )
+                                .font(.caption2.weight(.semibold).monospacedDigit())
+                                .padding(.horizontal, 7).padding(.vertical, 3)
+                                .background(showOnlyUnmentionedCues ? Color.orange : Color.secondary.opacity(0.10), in: Capsule())
+                                .foregroundStyle(showOnlyUnmentionedCues ? .white : .secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .help("상단 큐카드 목록에서 아직 언급하지 않은 카드만 필터링합니다")
+                        }
+
+                        // Auto-shown Bilingual Filter (when card contains both Korean & English)
+                        if formatted.isBilingual {
+                            HStack(spacing: 2) {
+                                ForEach(CueCardLanguageFilter.allCases) { filter in
+                                    let selected = cueCardLanguageFilter == filter
+                                    Button {
+                                        cueCardLanguageFilterRaw = filter.rawValue
+                                        focusedCueBlockID = nil
+                                    } label: {
+                                        Text(filter.label)
+                                            .font(.caption2.weight(selected ? .bold : .medium))
+                                            .padding(.horizontal, 6).padding(.vertical, 2)
+                                            .background(selected ? Color.indigo : Color.clear, in: Capsule())
+                                            .foregroundStyle(selected ? .white : .secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(2)
+                            .background(Color.indigo.opacity(0.10), in: Capsule())
+                            .help("이중 언어(영어·한국어) 대본 보기 필터")
+                        }
+
+                        // Focus / Line-Step Control
+                        HStack(spacing: 2) {
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.16)) {
+                                    cueCardFocusMode.toggle()
+                                    if cueCardFocusMode && focusedCueBlockID == nil {
+                                        focusedCueBlockID = cuePointIDs.first
+                                    }
+                                }
+                            } label: {
+                                Label("포커스", systemImage: cueCardFocusMode ? "viewfinder.circle.fill" : "viewfinder")
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 7).padding(.vertical, 3)
+                                    .background(cueCardFocusMode ? Color.purple : Color.secondary.opacity(0.10), in: Capsule())
+                                    .foregroundStyle(cueCardFocusMode ? .white : .secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .help("읽기 포커스 모드: 현재 말할 문장을 강조하고 나머지 문장을 은은하게 흐립니다 (문장을 클릭해 이동)")
+
+                            if cueCardFocusMode && cuePointIDs.count > 1 {
+                                Button {
+                                    let idx = activeCueIdx ?? 0
+                                    let prev = max(0, idx - 1)
+                                    focusedCueBlockID = cuePointIDs[prev]
+                                } label: {
+                                    Image(systemName: "chevron.up")
+                                        .font(.caption2.bold())
+                                        .frame(width: 20, height: 20)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled((activeCueIdx ?? 0) <= 0)
+                                .help("이전 문장으로 포커스 이동")
+
+                                Button {
+                                    let idx = activeCueIdx ?? 0
+                                    let next = min(cuePointIDs.count - 1, idx + 1)
+                                    focusedCueBlockID = cuePointIDs[next]
+                                } label: {
+                                    Image(systemName: "chevron.down")
+                                        .font(.caption2.bold())
+                                        .frame(width: 20, height: 20)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled((activeCueIdx ?? 0) >= cuePointIDs.count - 1)
+                                .help("다음 문장으로 포커스 이동")
                             }
                         }
 
-                        Divider()
+                        // Readability Settings Popover (Spacing + Highlight + Speech Tracking + Font Slider)
+                        Button {
+                            showingCardReadabilityPopover.toggle()
+                        } label: {
+                            Image(systemName: "text.alignleft")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 7).padding(.vertical, 4)
+                                .background(Color.secondary.opacity(0.10), in: Capsule())
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("큐카드 줄 간격 · 언급 자동 표시 · 글자 크기 상세 설정")
+                        .popover(isPresented: $showingCardReadabilityPopover, arrowEdge: .bottom) {
+                            VStack(alignment: .leading, spacing: 12) {
+                                HStack {
+                                    Text("큐카드 가독성 설정")
+                                        .font(.headline)
+                                    Spacer()
+                                    Button("기본값") {
+                                        fontBinding.wrappedValue = 20
+                                        cueCardSpacingRaw = CueCardSpacingMode.comfortable.rawValue
+                                        cueCardHighlightMetrics = true
+                                        cueCardFocusMode = false
+                                        cueCardTrackSpeech = true
+                                        showOnlyUnmentionedCues = false
+                                    }
+                                    .controlSize(.small)
+                                }
 
-                        if card.lines.isEmpty && card.nativeNotes.isEmpty {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text("이 큐카드에 아직 내용이 없습니다.")
-                                    .foregroundStyle(.secondary)
-                                Button("메모 편집하기") { editingNotes = true }
-                                    .buttonStyle(.bordered)
-                            }
-                            .padding(.vertical, 20)
-                        } else {
-                            if !card.lines.isEmpty {
-                                VStack(alignment: .leading, spacing: 12) {
-                                    ForEach(Array(card.lines.enumerated()), id: \.offset) { _, line in
-                                        HStack(alignment: .top, spacing: 10) {
-                                            Circle()
-                                                .fill(Color.purple)
-                                                .frame(width: 7, height: 7)
-                                                .padding(.top, session.cueCardFontSize * 0.42)
-                                            Text(line)
-                                                .font(.system(size: session.cueCardFontSize, weight: .medium))
-                                                .lineSpacing(6)
-                                                .textSelection(.enabled)
-                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text("줄 간격 · 여백")
+                                        .font(.caption.bold())
+                                        .foregroundStyle(.secondary)
+                                    Picker("줄 간격", selection: $cueCardSpacingRaw) {
+                                        ForEach(CueCardSpacingMode.allCases) { mode in
+                                            Text(mode.label).tag(mode.rawValue)
                                         }
                                     }
+                                    .labelsHidden()
+                                    .pickerStyle(.segmented)
+                                    .controlSize(.small)
+                                }
+
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack {
+                                        Text("글자 크기")
+                                            .font(.caption.bold())
+                                            .foregroundStyle(.secondary)
+                                        Spacer()
+                                        Text("\(Int(session.cueCardFontSize))pt")
+                                            .font(.caption.bold().monospacedDigit())
+                                            .foregroundStyle(.purple)
+                                    }
+                                    Slider(value: fontBinding, in: 12...36, step: 1)
+                                        .frame(width: 220)
+                                }
+
+                                Toggle("발표 음성 듣고 큐카드 단위 언급 자동 표시", isOn: $cueCardTrackSpeech)
+                                    .toggleStyle(.switch)
+                                    .controlSize(.small)
+                                    .font(.caption)
+
+                                Toggle("핵심 수치 · 강조 표현 하이라이트 (35%, **강조**)", isOn: $cueCardHighlightMetrics)
+                                    .toggleStyle(.switch)
+                                    .controlSize(.small)
+                                    .font(.caption)
+
+                                Toggle("읽기 포커스 모드 (선택 문장 강조)", isOn: $cueCardFocusMode)
+                                    .toggleStyle(.switch)
+                                    .controlSize(.small)
+                                    .font(.caption)
+
+                                Divider()
+
+                                HStack {
+                                    Button {
+                                        model.resetCueCardCoverage()
+                                    } label: {
+                                        Label("언급 표시 초기화", systemImage: "arrow.counterclockwise")
+                                    }
+                                    .controlSize(.small)
+                                    .disabled(autoMentioned.isEmpty && manualOverrides.isEmpty)
+                                    Spacer()
                                 }
                             }
+                            .padding(14)
+                            .frame(width: 280)
+                        }
 
-                            if !card.nativeNotes.isEmpty {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Label("전달 의도 · 무대 메모", systemImage: "text.quote")
-                                        .font(.caption.bold())
-                                        .foregroundStyle(.teal)
-                                    ForEach(Array(card.nativeNotes.enumerated()), id: \.offset) { _, note in
-                                        Text(note)
-                                            .font(.system(size: max(13, session.cueCardFontSize - 4)))
+                        // Compact One-Click Font Size Capsule
+                        HStack(spacing: 2) {
+                            Button {
+                                fontBinding.wrappedValue = max(12, session.cueCardFontSize - 2)
+                            } label: {
+                                Image(systemName: "textformat.size.smaller")
+                                    .font(.caption2.weight(.semibold))
+                                    .frame(width: 22, height: 20)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(session.cueCardFontSize <= 12)
+                            .help("큐카드 글자 작게")
+
+                            Text("\(Int(session.cueCardFontSize))pt")
+                                .font(.caption2.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(minWidth: 28)
+
+                            Button {
+                                fontBinding.wrappedValue = min(36, session.cueCardFontSize + 2)
+                            } label: {
+                                Image(systemName: "textformat.size.larger")
+                                    .font(.caption2.weight(.semibold))
+                                    .frame(width: 22, height: 20)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(session.cueCardFontSize >= 36)
+                            .help("큐카드 글자 크게")
+                        }
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(Color.purple.opacity(0.09), in: Capsule())
+                    }
+                    .padding(.horizontal, spacing.cardPadding)
+                    .padding(.top, 10)
+                    .padding(.bottom, 5)
+
+                    // Tier 2: Dedicated Full-Width Slide Title + Extracted Metadata Strip + Card-Unit Coverage Bar
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(alignment: .center, spacing: 8) {
+                            if isCardMentioned {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: max(18, min(28, session.cueCardFontSize))))
+                                    .foregroundStyle(.green)
+                            }
+                            Text(card.title)
+                                .font(.system(size: max(19, min(34, session.cueCardFontSize + 3)), weight: .bold))
+                                .foregroundStyle(.primary)
+                                .lineSpacing(2)
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+
+                        if !formatted.metadata.isEmpty {
+                            HStack(spacing: 6) {
+                                ForEach(formatted.metadata) { meta in
+                                    HStack(spacing: 4) {
+                                        Text(meta.label)
+                                            .font(.caption2.bold())
+                                            .foregroundStyle(.purple)
+                                        Text(meta.value)
+                                            .font(.caption2.monospacedDigit())
                                             .foregroundStyle(.secondary)
-                                            .lineSpacing(4)
-                                            .textSelection(.enabled)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                    }
+                                    .padding(.horizontal, 8).padding(.vertical, 3)
+                                    .background(Color.purple.opacity(0.08), in: Capsule())
+                                }
+                            }
+                        }
+
+                        if let coverage, coverage.cardStatus != .unmentioned {
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    Capsule().fill(Color.secondary.opacity(0.14))
+                                    Capsule()
+                                        .fill(coverage.isCardMentioned ? Color.green : Color.orange)
+                                        .frame(width: max(6, geo.size.width * coverage.cardProgressRatio))
+                                        .animation(.easeInOut(duration: 0.25), value: coverage.cardProgressRatio)
+                                }
+                            }
+                            .frame(height: 3.5)
+                            .padding(.top, 2)
+                        }
+                    }
+                    .padding(.horizontal, spacing.cardPadding)
+                    .padding(.bottom, 8)
+
+                    Divider()
+                        .opacity(0.75)
+
+                        if quickEditingCardIndex == card.index {
+                            CueCardQuickLineEditorView(
+                                model: model,
+                                pptSync: pptSync,
+                                card: card,
+                                cardFontSize: session.cueCardFontSize,
+                                onClose: {
+                                    NSApp.keyWindow?.makeFirstResponder(nil)
+                                    quickEditingCardIndex = nil
+                                }
+                            )
+                            .padding(.horizontal, spacing.cardPadding)
+                            .padding(.vertical, 10)
+                            .transaction { $0.animation = nil }
+                        } else {
+                    // Scrollable Card Body with Comfortable Measure (clean card-unit coverage without per-line noise)
+                    ScrollViewReader { bodyProxy in
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: spacing.itemSpacing) {
+                                if visibleBlocks.isEmpty && formatted.stageNotes.isEmpty && formatted.slidePreviewNotes.isEmpty {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        Text(formatted.blocks.isEmpty ? "이 큐카드에 아직 내용이 없습니다." : "선택한 언어 필터에 해당하는 문장이 없습니다.")
+                                            .foregroundStyle(.secondary)
+                                        HStack(spacing: 8) {
+                                            if !formatted.blocks.isEmpty && cueCardLanguageFilter != .all {
+                                                Button("전체 언어로 보기") {
+                                                    cueCardLanguageFilterRaw = CueCardLanguageFilter.all.rawValue
+                                                }
+                                                .buttonStyle(.borderedProminent)
+                                                .tint(.indigo)
+                                            }
+                                            Button("메모 편집하기") { editingNotes = true }
+                                                .buttonStyle(.bordered)
+                                        }
+                                    }
+                                    .padding(.vertical, 20)
+                                } else {
+                                    ForEach(Array(visibleBlocks.enumerated()), id: \.element.id) { idx, block in
+                                        cueCardBlockRow(
+                                            card: card,
+                                            block: block,
+                                            displayIndex: idx,
+                                            isBilingualCard: formatted.isBilingual,
+                                            activeCueID: activeCueID,
+                                            spacing: spacing
+                                        )
+                                        .id(block.id)
+                                    }
+
+                                    // Slide Screen Preview Strip (when PPTX bullets are attached)
+                                    if !formatted.slidePreviewNotes.isEmpty {
+                                        VStack(alignment: .leading, spacing: 5) {
+                                            Label("슬라이드 화면 키워드", systemImage: "rectangle.on.rectangle")
+                                                .font(.caption.bold())
+                                                .foregroundStyle(.indigo)
+                                            ForEach(Array(formatted.slidePreviewNotes.enumerated()), id: \.offset) { _, preview in
+                                                Text(preview)
+                                                    .font(.system(size: max(13, session.cueCardFontSize - 4), weight: .regular))
+                                                    .foregroundStyle(.primary.opacity(0.78))
+                                                    .lineSpacing(4)
+                                                    .textSelection(.enabled)
+                                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                            }
+                                        }
+                                        .padding(.horizontal, 14).padding(.vertical, 10)
+                                        .background(Color.indigo.opacity(0.065), in: RoundedRectangle(cornerRadius: 10))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 10)
+                                                .strokeBorder(Color.indigo.opacity(0.18), lineWidth: 0.8)
+                                        )
+                                        .padding(.top, 4)
+                                    }
+
+                                    // Delivery Intent / Stage Direction Callout
+                                    if !formatted.stageNotes.isEmpty {
+                                        HStack(alignment: .top, spacing: 10) {
+                                            RoundedRectangle(cornerRadius: 2)
+                                                .fill(Color.teal)
+                                                .frame(width: 3.5)
+                                            VStack(alignment: .leading, spacing: 6) {
+                                                Label("전달 의도 · 무대 메모", systemImage: "text.quote")
+                                                    .font(.caption.bold())
+                                                    .foregroundStyle(.teal)
+                                                ForEach(Array(formatted.stageNotes.enumerated()), id: \.offset) { _, note in
+                                                    Text(CueCardReadabilityFormatter.styledAttributedText(
+                                                        note,
+                                                        fontSize: max(14, session.cueCardFontSize - 3),
+                                                        highlightMetrics: cueCardHighlightMetrics,
+                                                        accentColor: .teal
+                                                    ))
+                                                    .font(.system(size: max(14, session.cueCardFontSize - 3), weight: .regular))
+                                                    .foregroundStyle(.primary.opacity(0.86))
+                                                    .lineSpacing(spacing.lineSpacing(for: max(14, session.cueCardFontSize - 3)))
+                                                    .textSelection(.enabled)
+                                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                                }
+                                            }
+                                        }
+                                        .padding(13)
+                                        .background(Color.teal.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 10)
+                                                .strokeBorder(Color.teal.opacity(0.20), lineWidth: 0.8)
+                                        )
+                                        .padding(.top, 4)
                                     }
                                 }
-                                .padding(12)
-                                .background(Color.teal.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                            }
+                            .frame(maxWidth: 880, alignment: .leading)
+                            .padding(.horizontal, spacing.cardPadding)
+                            .padding(.vertical, 10)
+                        }
+                        .onChange(of: focusedCueBlockID) { _, newID in
+                            if let newID {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    bodyProxy.scrollTo(newID, anchor: .center)
+                                }
                             }
                         }
                     }
-                    .padding(20)
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.purple.opacity(0.22), lineWidth: 1))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14)
+                        .stroke(isCardMentioned ? Color.green.opacity(0.42) : Color.purple.opacity(0.22), lineWidth: isCardMentioned ? 1.4 : 1)
+                )
+            }
+
+            // Upcoming Slides Highlights Panel (preview next slides' key points & metrics during presentation)
+            let upcomingSlides = CueCardReadabilityFormatter.upcomingHighlights(
+                cards: cards,
+                after: activeIndex,
+                limit: max(1, cards.count - activeIndex - 1),
+                maxBulletsPerSlide: 3,
+                languageFilter: cueCardLanguageFilter
+            )
+            if !upcomingSlides.isEmpty {
+                upcomingSlidesHighlightsSection(upcomingSlides)
             }
 
             // Card Navigation Footer
-            HStack {
-                Button {
-                    moveCard(by: -1)
-                } label: {
-                    Label("이전 카드", systemImage: "chevron.left")
+            if quickEditingCardIndex == nil {
+                HStack {
+                    Button {
+                        moveCard(by: -1)
+                    } label: {
+                        Label("이전 카드", systemImage: "chevron.left")
+                    }
+                    .keyboardShortcut(.leftArrow, modifiers: [])
+                    .disabled(activeIndex <= 0)
+
+                    Spacer()
+
+                    HStack(spacing: 6) {
+                        ForEach(cards) { card in
+                            let isCurrent = card.index == activeIndex
+                            let dotStatus = cueCardTrackSpeech ? (coverageByCardID[card.id]?.cardStatus ?? .unmentioned) : .unmentioned
+                            let dotColor: Color = {
+                                if isCurrent {
+                                    return dotStatus == .mentioned ? Color.green : Color.purple
+                                }
+                                switch dotStatus {
+                                case .mentioned: return Color.green.opacity(0.85)
+                                case .partial: return Color.orange.opacity(0.75)
+                                case .unmentioned: return Color.secondary.opacity(0.28)
+                                }
+                            }()
+                            Circle()
+                                .fill(dotColor)
+                                .frame(width: isCurrent ? 9 : 6, height: isCurrent ? 9 : 6)
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(isCurrent && dotStatus == .mentioned ? Color.purple.opacity(0.75) : Color.clear, lineWidth: 1.5)
+                                        .frame(width: 12, height: 12)
+                                )
+                                .onTapGesture {
+                                    selectCard(at: card.index)
+                                }
+                        }
+                    }
+
+                    Spacer()
+
+                    Button {
+                        moveCard(by: 1)
+                    } label: {
+                        Label("다음 카드", systemImage: "chevron.right")
+                    }
+                    .keyboardShortcut(.rightArrow, modifiers: [])
+                    .disabled(activeIndex >= cards.count - 1)
                 }
-                .keyboardShortcut(.leftArrow, modifiers: [])
-                .disabled(activeIndex <= 0)
+                .controlSize(.regular)
+            }
+        }
+    }
 
-                Spacer()
+    @ViewBuilder
+    private func upcomingSlidesHighlightsSection(_ upcoming: [CueCardUpcomingHighlight]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            // Compact Collapsible Header
+            HStack(spacing: 8) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        showUpcomingHighlights.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "rectangle.stack.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.indigo)
+                        Text("다음 장 하이라이트")
+                            .font(.caption.bold())
+                            .foregroundStyle(.indigo)
+                        Text("남은 \(upcoming.count)장")
+                            .font(.caption2.bold().monospacedDigit())
+                            .padding(.horizontal, 6).padding(.vertical, 1)
+                            .background(Color.indigo.opacity(0.14), in: Capsule())
+                            .foregroundStyle(.indigo)
+                        Image(systemName: showUpcomingHighlights ? "chevron.down" : "chevron.up")
+                            .font(.caption2.bold())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .buttonStyle(.plain)
+                .help(showUpcomingHighlights ? "다음 장 하이라이트 접기" : "다음 장들의 핵심 하이라이트 펼치기")
 
-                HStack(spacing: 6) {
-                    ForEach(cards) { card in
-                        Circle()
-                            .fill(card.index == activeIndex ? Color.purple : Color.secondary.opacity(0.28))
-                            .frame(width: card.index == activeIndex ? 9 : 6, height: card.index == activeIndex ? 9 : 6)
-                            .onTapGesture {
-                                selectCard(at: card.index)
+                if !showUpcomingHighlights {
+                    // Collapsed 1-line roadmap preview of upcoming slides
+                    HStack(spacing: 6) {
+                        ForEach(upcoming.prefix(3)) { item in
+                            Button {
+                                selectCard(at: item.cardIndex)
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text("#\(item.cardIndex + 1) \(item.title)")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    if let firstMetric = item.keyMetrics.first {
+                                        Text(firstMetric)
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundStyle(.indigo)
+                                    }
+                                }
+                                .padding(.horizontal, 7).padding(.vertical, 2)
+                                .background(Color.indigo.opacity(0.08), in: Capsule())
                             }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+
+                if showUpcomingHighlights, let immediateNext = upcoming.first {
+                    Button {
+                        selectCard(at: immediateNext.cardIndex)
+                    } label: {
+                        Label("바로 다음 (#\(immediateNext.cardIndex + 1))", systemImage: "arrow.right.circle.fill")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.purple)
+                    }
+                    .buttonStyle(.plain)
+                    .help("다음 슬라이드로 이동 (→)")
+                }
+            }
+
+            if showUpcomingHighlights {
+                ScrollView(.horizontal, showsIndicators: true) {
+                    HStack(alignment: .top, spacing: 8) {
+                        ForEach(upcoming) { item in
+                            let isImmediateNext = item.offsetFromCurrent == 1
+                            let cardTint: Color = isImmediateNext ? .purple : .indigo
+                            Button {
+                                selectCard(at: item.cardIndex)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    // Mini Card Header
+                                    HStack(spacing: 5) {
+                                        Text(isImmediateNext ? "다음" : "+\(item.offsetFromCurrent)")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .padding(.horizontal, 5).padding(.vertical, 1)
+                                            .background(cardTint.opacity(isImmediateNext ? 0.18 : 0.12), in: Capsule())
+                                            .foregroundStyle(cardTint)
+                                        Text("#\(item.cardIndex + 1) \(item.title)")
+                                            .font(.caption.bold())
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                        Spacer(minLength: 2)
+                                        if let mins = item.plannedMinutes {
+                                            Text(mins == floor(mins) ? "\(Int(mins))분" : String(format: "%.1f분", mins))
+                                                .font(.system(size: 10).monospacedDigit())
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+
+                                    // Standout Metric Chips
+                                    if !item.keyMetrics.isEmpty {
+                                        HStack(spacing: 4) {
+                                            ForEach(item.keyMetrics, id: \.self) { metric in
+                                                Text(metric)
+                                                    .font(.system(size: 10, weight: .bold))
+                                                    .padding(.horizontal, 5).padding(.vertical, 1)
+                                                    .background(cardTint.opacity(0.11), in: Capsule())
+                                                    .foregroundStyle(cardTint)
+                                            }
+                                        }
+                                    }
+
+                                    // Key Highlight Bullets
+                                    if item.highlights.isEmpty {
+                                        Text("(작성된 내용 없음)")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    } else {
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            ForEach(Array(item.highlights.enumerated()), id: \.offset) { _, point in
+                                                HStack(alignment: .top, spacing: 5) {
+                                                    Circle()
+                                                        .fill(cardTint.opacity(0.65))
+                                                        .frame(width: 4, height: 4)
+                                                        .padding(.top, 5)
+                                                    Text(CueCardReadabilityFormatter.styledAttributedText(
+                                                        point,
+                                                        fontSize: 12,
+                                                        highlightMetrics: cueCardHighlightMetrics,
+                                                        accentColor: cardTint
+                                                    ))
+                                                    .font(.system(size: 12, weight: .regular))
+                                                    .foregroundStyle(.primary.opacity(0.88))
+                                                    .lineSpacing(1.5)
+                                                    .lineLimit(2)
+                                                    .multilineTextAlignment(.leading)
+                                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if let hint = item.stageHint, !hint.isEmpty {
+                                        Text("💡 \(hint)")
+                                            .font(.system(size: 11, weight: .medium))
+                                            .foregroundStyle(.teal)
+                                            .lineLimit(1)
+                                            .padding(.top, 1)
+                                    }
+
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(9)
+                                .frame(width: 248, alignment: .topLeading)
+                                .frame(minHeight: 96, maxHeight: 136, alignment: .topLeading)
+                                .background(
+                                    Color(nsColor: .textBackgroundColor).opacity(isImmediateNext ? 1.0 : 0.85),
+                                    in: RoundedRectangle(cornerRadius: 10)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10)
+                                        .strokeBorder(cardTint.opacity(isImmediateNext ? 0.36 : 0.18), lineWidth: isImmediateNext ? 1.1 : 0.8)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .help("클릭하면 #\(item.cardIndex + 1) \(item.title) 카드로 이동합니다")
+                        }
+                    }
+                    .padding(.vertical, 1)
+                }
+            }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 7)
+        .background(Color.indigo.opacity(0.055), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.indigo.opacity(0.16), lineWidth: 0.8))
+    }
+
+    @ViewBuilder
+    private func cueCardBlockRow(
+        card: PresentationCueCard,
+        block: CueCardDisplayBlock,
+        displayIndex: Int,
+        isBilingualCard: Bool,
+        activeCueID: String?,
+        spacing: CueCardSpacingMode
+    ) -> some View {
+        switch block.kind {
+        case .sectionHeader(let title, let headerLang):
+            let tint: Color = {
+                switch headerLang {
+                case .english: return .indigo
+                case .korean: return .teal
+                case .neutral: return .purple
+                }
+            }()
+            HStack(spacing: 8) {
+                Text(title)
+                    .font(.caption2.bold())
+                    .padding(.horizontal, 8).padding(.vertical, 2)
+                    .background(tint.opacity(0.14), in: Capsule())
+                    .foregroundStyle(tint)
+                Rectangle()
+                    .fill(tint.opacity(0.22))
+                    .frame(height: 1)
+            }
+            .padding(.top, displayIndex == 0 ? 0 : 4)
+            .padding(.bottom, 1)
+
+        case .cuePoint(let numberBadge, let leadLabel, let text, let lang):
+            let isActive = activeCueID == block.id
+            let isDimmedByFocus = cueCardFocusMode && activeCueID != nil && !isActive
+            let accent: Color = {
+                if isBilingualCard {
+                    switch lang {
+                    case .english: return .indigo
+                    case .korean: return .teal
+                    case .neutral: return .purple
+                    }
+                }
+                return .purple
+            }()
+            let rowFill: Color = {
+                if isActive { return accent.opacity(0.11) }
+                return displayIndex.isMultiple(of: 2)
+                    ? Color.primary.opacity(0.022)
+                    : Color.clear
+            }()
+            let borderColor: Color = isActive ? accent.opacity(0.48) : Color.clear
+            let rowOpacity: Double = isDimmedByFocus ? 0.34 : 1.0
+
+            let recKey = "card-\(card.index)-\(block.id)"
+            let isLoadingRec = model.loadingCueLineSuggestionKeys.contains(recKey)
+            let recResult = model.cueLineSuggestions[recKey]
+            let recError = model.cueLineSuggestionErrors[recKey]
+            let hasRecTray = isLoadingRec || recResult != nil || recError != nil
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .top, spacing: 9) {
+                    // Clean Reading Guide Indicator (mentioned tracking is shown at the cue-card unit level)
+                    if let badge = numberBadge {
+                        Text(badge)
+                            .font(.system(size: max(10, min(13, session.cueCardFontSize * 0.56)), weight: .bold, design: .rounded))
+                            .foregroundStyle(isActive ? .white : accent)
+                            .frame(width: max(20, min(24, session.cueCardFontSize * 0.98)), height: max(20, min(24, session.cueCardFontSize * 0.98)))
+                            .background(isActive ? accent : accent.opacity(0.14), in: Circle())
+                            .padding(.top, 1)
+                    } else {
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(isActive ? accent : accent.opacity(isBilingualCard ? 0.65 : 0.45))
+                            .frame(width: isActive ? 3.5 : 2.5)
+                            .frame(minHeight: max(16, session.cueCardFontSize * 0.85))
+                            .padding(.top, 3)
+                    }
+
+                    CueCardSpokenLineText(
+                        liveSTT: model.liveSTT,
+                        leadLabel: leadLabel,
+                        text: text,
+                        fontSize: session.cueCardFontSize,
+                        lineSpacing: spacing.lineSpacing(for: session.cueCardFontSize),
+                        highlightMetrics: cueCardHighlightMetrics,
+                        accentColor: accent,
+                        isMentioned: false,
+                        isActive: isActive,
+                        spokenCorpus: nil,
+                        includeLiveInterim: false
+                    )
+
+                    // Local LLM Phrase Recommender
+                    if model.current?.archivedAt == nil, block.sourceLineIndex != nil {
+                        Button {
+                            if hasRecTray && !isLoadingRec {
+                                model.dismissCueLineSuggestions(for: recKey)
+                            } else if !isLoadingRec {
+                                let surrounding = card.bodyLines.map { CueCardReadabilityFormatter.stripLeadingBullet($0) }
+                                Task {
+                                    await model.suggestAlternativePhrasesForCueLine(
+                                        targetKey: recKey,
+                                        lineText: text,
+                                        slideTitle: card.title,
+                                        surroundingLines: surrounding
+                                    )
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 3) {
+                                if isLoadingRec {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                        .scaleEffect(0.65)
+                                } else {
+                                    Image(systemName: hasRecTray ? "sparkles.rectangle.stack.fill" : "sparkles")
+                                        .font(.system(size: 10, weight: .semibold))
+                                }
+                                Text(isLoadingRec ? "추천 중" : "추천문구")
+                                    .font(.system(size: 10, weight: .semibold))
+                            }
+                            .foregroundStyle(hasRecTray ? Color.white : Color.indigo)
+                            .padding(.horizontal, 6).padding(.vertical, 2.5)
+                            .background(hasRecTray ? Color.indigo : Color.indigo.opacity(0.11), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isLoadingRec)
+                        .help("Local LLM(\(model.localCuePhraseModelBadge))으로 이 문구보다 더 자연스럽고 효과적인 추천문구 3가지를 제안받습니다")
+                        .padding(.top, 2)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, spacing.rowVerticalPadding)
+                .background(rowFill, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .strokeBorder(borderColor, lineWidth: isActive ? 1.2 : 0.8)
+                )
+                .opacity(rowOpacity)
+                .contentShape(RoundedRectangle(cornerRadius: 8))
+                .onTapGesture {
+                    withAnimation(.easeInOut(duration: 0.14)) {
+                        if focusedCueBlockID == block.id && !cueCardFocusMode {
+                            focusedCueBlockID = nil
+                        } else {
+                            focusedCueBlockID = block.id
+                        }
                     }
                 }
 
-                Spacer()
-
-                Button {
-                    moveCard(by: 1)
-                } label: {
-                    Label("다음 카드", systemImage: "chevron.right")
+                // Inline Local LLM Alternative Phrasing Tray right underneath this cue card line
+                if hasRecTray {
+                    CueCardPhraseSuggestionTrayView(
+                        targetKey: recKey,
+                        isLoading: isLoadingRec,
+                        result: recResult,
+                        errorMessage: recError,
+                        isExportingPPT: pptSync.isExportingNotes,
+                        onApply: { chosenPhrase, pushPPT in
+                            if let rawIdx = block.sourceLineIndex {
+                                let finalLine = CueCardPhraseSuggester.applyingSuggestion(
+                                    chosenPhrase,
+                                    numberBadge: numberBadge,
+                                    leadLabel: leadLabel
+                                )
+                                model.replaceSingleCueCardBodyLine(
+                                    at: card.index,
+                                    bodyLineIndex: rawIdx,
+                                    with: finalLine,
+                                    pushToPPT: pushPPT
+                                )
+                            }
+                            model.dismissCueLineSuggestions(for: recKey)
+                        },
+                        onRegenerate: {
+                            let surrounding = card.bodyLines.map { CueCardReadabilityFormatter.stripLeadingBullet($0) }
+                            Task {
+                                await model.suggestAlternativePhrasesForCueLine(
+                                    targetKey: recKey,
+                                    lineText: text,
+                                    slideTitle: card.title,
+                                    surroundingLines: surrounding
+                                )
+                            }
+                        },
+                        onClose: {
+                            model.dismissCueLineSuggestions(for: recKey)
+                        }
+                    )
+                    .padding(.horizontal, 6)
+                    .padding(.top, 2)
+                    .padding(.bottom, 4)
                 }
-                .keyboardShortcut(.rightArrow, modifiers: [])
-                .disabled(activeIndex >= cards.count - 1)
             }
-            .controlSize(.regular)
         }
+    }
+
+    private func formatEstimatedReadTime(_ seconds: Int) -> String {
+        if seconds < 60 { return "\(seconds)초" }
+        let mins = seconds / 60
+        let secs = seconds % 60
+        return secs == 0 ? "\(mins)분" : "\(mins)분 \(secs)초"
     }
 
     private func selectCard(at index: Int) {
@@ -1115,40 +2181,388 @@ struct PresentationWorkspaceView: View {
         selectCard(at: next)
     }
 
-    // MARK: - Right Companion Column (Presentation Companion OR Live Q&A Mode)
+    // MARK: - 2D Movable & Persisted Presentation Dock Layouts
 
-    @ViewBuilder
-    private var companionColumn: some View {
-        if session.inQAMode {
-            qaCompanionView
-        } else {
-            VStack(alignment: .leading, spacing: 10) {
-                liveSelfCaptionCard
-                Divider()
-                HStack {
-                    let qCount = session.resolvedQuestionNotes.count
-                    Picker("발표 보조 도구", selection: $rightTab) {
-                        ForEach(RightCompanionTab.allCases, id: \.self) { tab in
-                            if tab == .questions && qCount > 0 {
-                                Text("\(tab.rawValue) (\(qCount))").tag(tab)
-                            } else {
-                                Text(tab.rawValue).tag(tab)
+    private var presentationNormalDockWorkspace: some View {
+        let visibleSet: Set<PresentationPanelKind> = {
+            var set: Set<PresentationPanelKind> = [.cueCards, .liveSTT, .tools]
+            if showFlowPanel { set.insert(.flowMap) }
+            if model.showSlidePreviewPanel { set.insert(.slidePreview) }
+            return set
+        }()
+        let columns = model.panelLayout.presentationDock.visibleColumns(including: visibleSet)
+        let structureID = columns.map { $0.map(\.rawValue).joined(separator: "+") }.joined(separator: "|")
+            + (liveCaptionCollapsed ? "-capCollapsed" : "-capOpen")
+
+        return HSplitView {
+            ForEach(Array(columns.enumerated()), id: \.element) { colIdx, colPanels in
+                let isFirst = colIdx == 0
+                let isLast = colIdx == columns.count - 1
+                let hasCueCards = colPanels.contains(.cueCards)
+                let isFlowOnlyColumn = colPanels == [.flowMap]
+                let isSlideOnlyColumn = colPanels == [.slidePreview]
+
+                Group {
+                    if colPanels.count == 1, let only = colPanels.first {
+                        presentationDockPanelView(only, visibleSet: visibleSet, isStacked: false)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if colPanels.contains(.liveSTT) && liveCaptionCollapsed {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(colPanels, id: \.self) { panel in
+                                presentationDockPanelView(panel, visibleSet: visibleSet, isStacked: true)
+                                    .frame(maxHeight: panel == .liveSTT ? nil : .infinity)
                             }
                         }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        VSplitView {
+                            ForEach(Array(colPanels.enumerated()), id: \.element) { rowIdx, panel in
+                                presentationDockPanelView(panel, visibleSet: visibleSet, isStacked: true)
+                                    .padding(.top, rowIdx == 0 ? 0 : 6)
+                                    .padding(.bottom, rowIdx == colPanels.count - 1 ? 0 : 6)
+                                    .frame(minHeight: panel == .liveSTT ? 180 : 170, maxHeight: .infinity)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .controlSize(.small)
                 }
-                if rightTab == .checklist {
-                    checklistSection
-                } else if rightTab == .questions {
+                .frame(
+                    minWidth: hasCueCards ? 380 : (isSlideOnlyColumn ? 320 : (isFlowOnlyColumn ? 220 : 280)),
+                    idealWidth: hasCueCards ? 540 : (isSlideOnlyColumn ? 420 : (isFlowOnlyColumn ? 260 : 350)),
+                    maxWidth: .infinity,
+                    maxHeight: .infinity
+                )
+                .padding(.leading, isFirst ? 0 : 8)
+                .padding(.trailing, isLast ? 0 : 8)
+            }
+        }
+        .id(structureID)
+        .transaction { $0.animation = nil }
+    }
+
+    private func presentationDockPanelView(
+        _ panel: PresentationPanelKind,
+        visibleSet: Set<PresentationPanelKind>,
+        isStacked: Bool
+    ) -> some View {
+        let dragID = "pres-\(panel.rawValue)"
+        let dock = model.panelLayout.presentationDock
+        let isCustomLayout = dock.columns != PresentationPanelKind.defaultColumns
+
+        let extraIcon: String? = {
+            if panel == .flowMap || panel == .slidePreview { return "xmark" }
+            if panel == .cueCards && isCustomLayout { return "arrow.counterclockwise" }
+            return nil
+        }()
+        let extraHelp: String? = {
+            if panel == .flowMap { return "발표 플로우 패널 닫기 (상단 ‘플로우’ 버튼으로 다시 열기)" }
+            if panel == .slidePreview { return "발표 슬라이드 화면 패널 닫기 (상단 ‘슬라이드’ 버튼으로 다시 열기)" }
+            if panel == .cueCards && isCustomLayout { return "발표 패널 배치 기본값으로 초기화" }
+            return nil
+        }()
+        let extraAction: (() -> Void)? = {
+            if panel == .flowMap { return { showFlowPanel = false } }
+            if panel == .slidePreview { return { model.setSlidePreviewPanelVisible(false) } }
+            if panel == .cueCards && isCustomLayout { return { model.panelLayout.resetPresentationDock() } }
+            return nil
+        }()
+
+        return VStack(alignment: .leading, spacing: 6) {
+            PanelReorderBar(
+                title: panel.title,
+                icon: panel.icon,
+                dragPayload: dragID,
+                canMoveLeft: dock.canMoveLeft(panel, visible: visibleSet),
+                canMoveRight: dock.canMoveRight(panel, visible: visibleSet),
+                moveLeftHelp: "패널 왼쪽으로 이동",
+                moveRightHelp: "패널 오른쪽으로 이동",
+                dragHelp: "드래그하여 다른 패널 위·아래로 쌓거나 위치를 바꿉니다",
+                onMoveLeft: {
+                    model.panelLayout.presentationDock.moveLeft(panel, visible: visibleSet)
+                },
+                onMoveRight: {
+                    model.panelLayout.presentationDock.moveRight(panel, visible: visibleSet)
+                },
+                canMoveUp: dock.canMoveUp(panel, visible: visibleSet),
+                canMoveDown: dock.canMoveDown(panel, visible: visibleSet),
+                onMoveUp: {
+                    model.panelLayout.presentationDock.moveUp(panel, visible: visibleSet)
+                },
+                onMoveDown: {
+                    model.panelLayout.presentationDock.moveDown(panel, visible: visibleSet)
+                },
+                isStacked: isStacked,
+                canToggleStack: dock.canToggleStack(panel, visible: visibleSet),
+                onToggleStack: {
+                    model.panelLayout.presentationDock.toggleStackOrSplit(panel, visible: visibleSet)
+                },
+                extraActionIcon: extraIcon,
+                extraActionHelp: extraHelp,
+                onExtraAction: extraAction
+            )
+
+            switch panel {
+            case .flowMap:
+                presentationFlowMapPanel
+            case .cueCards:
+                cueCardColumn
+            case .liveSTT:
+                liveSelfCaptionCard
+            case .tools:
+                presentationToolsPanel
+            case .slidePreview:
+                PresentationSlidePreviewPanelView(
+                    model: model,
+                    pptSync: pptSync,
+                    capturer: model.slidePreviewCapturer,
+                    activeCard: activeCard,
+                    totalCards: cards.count,
+                    onMoveCard: { delta in
+                        moveCard(by: delta)
+                    }
+                )
+            }
+        }
+        .dockPanelDropTarget(targetID: dragID, acceptedPrefix: "pres-") { payload, placement in
+            guard let source = PresentationPanelKind(rawValue: String(payload.dropFirst("pres-".count))) else {
+                return false
+            }
+            model.panelLayout.presentationDock.drop(source, onto: panel, placement: placement)
+            return true
+        }
+    }
+
+    private var presentationFlowMapPanel: some View {
+        let coverageByCardID: [String: CueCardCoverageSummary] = {
+            guard cueCardTrackSpeech, !cards.isEmpty else { return [:] }
+            let corpus: CueCardSpeechTracker.PreparedCorpus = {
+                guard let convo = model.displayConversation else {
+                    return CueCardSpeechTracker.prepareCorpus("")
+                }
+                let text = CueCardSpeechTracker.presenterSpokenCorpus(
+                    transcript: convo.transcript,
+                    spans: convo.transcriptSpans,
+                    translations: convo.translations,
+                    liveInterim: nil
+                )
+                return CueCardSpeechTracker.prepareCorpus(text)
+            }()
+            let autoMentioned = session.resolvedAutoMentionedCues
+            let manualOverrides = session.resolvedSpokenCueOverrides
+            var map: [String: CueCardCoverageSummary] = [:]
+            for card in cards {
+                map[card.id] = CueCardSpeechTracker.evaluate(
+                    card: card,
+                    corpus: corpus,
+                    autoMentioned: autoMentioned,
+                    manualOverrides: manualOverrides
+                )
+            }
+            return map
+        }()
+
+        return PresentationFlowPanelView(
+            cards: cards,
+            activeIndex: activeIndex,
+            targetMinutes: session.targetMinutes,
+            sectionElapsed: session.sectionElapsed,
+            coverageByCardID: coverageByCardID,
+            onSelectCard: { idx in
+                selectCard(at: idx)
+            }
+        )
+    }
+
+    private var presentationQADockWorkspace: some View {
+        let qCount = session.resolvedQuestionNotes.count
+        let visibleSet: Set<PresentationQAPanelKind> = qaCompanionMode == .liveCoach
+            ? Set(PresentationQAPanelKind.allCases)
+            : [.cueCards, .qaCoach]
+        let columns = model.panelLayout.presentationQADock.visibleColumns(including: visibleSet)
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Label("Q&A 실시간 대응 중", systemImage: "bubble.left.and.exclamationmark.bubble.right.fill")
+                    .font(.subheadline.bold())
+                    .foregroundStyle(.teal)
+                Spacer()
+                Button {
+                    model.captureRecentQuestionAsPostIt()
+                } label: {
+                    Label("방금 질문 저장", systemImage: "pin.fill")
+                }
+                .controlSize(.mini)
+                .buttonStyle(.bordered)
+                .tint(.orange)
+                .help("방금 나온 질문의 음성과 텍스트를 질문기록에 따로 저장 (⌥⌘Q)")
+
+                Button {
+                    qaCompanionMode = (qaCompanionMode == .questions) ? .liveCoach : .questions
+                } label: {
+                    Label(qCount > 0 ? "질문기록 (\(qCount))" : "질문기록", systemImage: "note.text")
+                }
+                .controlSize(.mini)
+                .buttonStyle(.bordered)
+                .tint(qaCompanionMode == .questions ? .orange : .secondary)
+
+                Button {
+                    qaCompanionMode = (qaCompanionMode == .dictionary) ? .liveCoach : .dictionary
+                } label: {
+                    Label("표현 사전", systemImage: "book.closed.fill")
+                }
+                .controlSize(.mini)
+                .buttonStyle(.bordered)
+                .tint(qaCompanionMode == .dictionary ? .indigo : .secondary)
+                .help("화상 미팅·세미나 핵심 동사 및 발표 표현 사전 열기")
+
+                if qaCompanionMode == .liveCoach {
+                    Button {
+                        Task { await model.advise() }
+                    } label: {
+                        Label("답변 추천", systemImage: "sparkles")
+                    }
+                    .controlSize(.mini)
+                    .disabled(model.generating)
+                }
+            }
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .background(Color.teal.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+
+            let qaStructureID = columns.map { $0.map(\.rawValue).joined(separator: "+") }.joined(separator: "|")
+            HSplitView {
+                ForEach(Array(columns.enumerated()), id: \.element) { colIdx, colPanels in
+                    let isFirst = colIdx == 0
+                    let isLast = colIdx == columns.count - 1
+                    let hasCueCards = colPanels.contains(.cueCards)
+
+                    Group {
+                        if colPanels.count == 1, let only = colPanels.first {
+                            presentationQADockPanelView(only, visibleSet: visibleSet, isStacked: false)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            VSplitView {
+                                ForEach(Array(colPanels.enumerated()), id: \.element) { rowIdx, panel in
+                                    presentationQADockPanelView(panel, visibleSet: visibleSet, isStacked: true)
+                                        .padding(.top, rowIdx == 0 ? 0 : 6)
+                                        .padding(.bottom, rowIdx == colPanels.count - 1 ? 0 : 6)
+                                        .frame(minHeight: 160, maxHeight: .infinity)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+                    }
+                    .frame(
+                        minWidth: hasCueCards ? 420 : 310,
+                        idealWidth: hasCueCards ? 620 : 410,
+                        maxWidth: .infinity,
+                        maxHeight: .infinity
+                    )
+                    .padding(.leading, isFirst ? 0 : 8)
+                    .padding(.trailing, isLast ? 0 : 8)
+                }
+            }
+            .id(qaStructureID)
+            .transaction { $0.animation = nil }
+        }
+    }
+
+    private func presentationQADockPanelView(
+        _ panel: PresentationQAPanelKind,
+        visibleSet: Set<PresentationQAPanelKind>,
+        isStacked: Bool
+    ) -> some View {
+        let dragID = "presqa-\(panel.rawValue)"
+        let dock = model.panelLayout.presentationQADock
+        let displayTitle: String = {
+            if panel == .qaCoach && qaCompanionMode == .questions { return "질문기록" }
+            if panel == .qaCoach && qaCompanionMode == .dictionary { return "표현 사전" }
+            return panel.title
+        }()
+
+        return VStack(alignment: .leading, spacing: 6) {
+            PanelReorderBar(
+                title: displayTitle,
+                icon: panel.icon,
+                dragPayload: dragID,
+                canMoveLeft: dock.canMoveLeft(panel, visible: visibleSet),
+                canMoveRight: dock.canMoveRight(panel, visible: visibleSet),
+                moveLeftHelp: "패널 왼쪽으로 이동",
+                moveRightHelp: "패널 오른쪽으로 이동",
+                dragHelp: "드래그하여 위·아래로 쌓거나 위치를 바꿉니다",
+                onMoveLeft: {
+                    model.panelLayout.presentationQADock.moveLeft(panel, visible: visibleSet)
+                },
+                onMoveRight: {
+                    model.panelLayout.presentationQADock.moveRight(panel, visible: visibleSet)
+                },
+                canMoveUp: dock.canMoveUp(panel, visible: visibleSet),
+                canMoveDown: dock.canMoveDown(panel, visible: visibleSet),
+                onMoveUp: {
+                    model.panelLayout.presentationQADock.moveUp(panel, visible: visibleSet)
+                },
+                onMoveDown: {
+                    model.panelLayout.presentationQADock.moveDown(panel, visible: visibleSet)
+                },
+                isStacked: isStacked,
+                canToggleStack: dock.canToggleStack(panel, visible: visibleSet),
+                onToggleStack: {
+                    model.panelLayout.presentationQADock.toggleStackOrSplit(panel, visible: visibleSet)
+                }
+            )
+
+            switch panel {
+            case .cueCards:
+                cueCardColumn
+            case .qaTranslation:
+                TranslationView(model: model)
+            case .qaCoach:
+                switch qaCompanionMode {
+                case .questions:
                     PresentationQuestionNotesView(model: model)
-                } else {
-                    signpostingSection
+                case .dictionary:
+                    PresentationDictionaryView(model: model)
+                case .liveCoach:
+                    CoachView(model: model)
                 }
             }
         }
+        .dockPanelDropTarget(targetID: dragID, acceptedPrefix: "presqa-") { payload, placement in
+            guard let source = PresentationQAPanelKind(rawValue: String(payload.dropFirst("presqa-".count))) else {
+                return false
+            }
+            model.panelLayout.presentationQADock.drop(source, onto: panel, placement: placement)
+            return true
+        }
+    }
+
+    private var presentationToolsPanel: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                let qCount = session.resolvedQuestionNotes.count
+                Picker("발표 보조 도구", selection: $rightTab) {
+                    ForEach(RightCompanionTab.allCases, id: \.self) { tab in
+                        if tab == .questions && qCount > 0 {
+                            Text("\(tab.rawValue) (\(qCount))").tag(tab)
+                        } else {
+                            Text(tab.rawValue).tag(tab)
+                        }
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .controlSize(.small)
+            }
+            if rightTab == .checklist {
+                checklistSection
+            } else if rightTab == .questions {
+                PresentationQuestionNotesView(model: model)
+            } else if rightTab == .phrases {
+                signpostingSection
+            } else {
+                PresentationDictionaryView(model: model)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private var liveSelfCaptionCard: some View {
@@ -1162,11 +2576,64 @@ struct PresentationWorkspaceView: View {
         let olderTextSize: CGFloat = max(11, latestTextSize - 3)
         let translationTextSize: CGFloat = max(11, latestTextSize - 2)
 
-        return VStack(alignment: .leading, spacing: 6) {
+        return VStack(alignment: .leading, spacing: liveCaptionCollapsed ? 0 : 6) {
+            if liveCaptionCollapsed {
+                let latestSnippet: String? = latestBlocks.first.map { block in
+                    let translated = block.translation?.translated.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    if !translated.isEmpty { return translated }
+                    return block.text
+                        .replacingOccurrences(of: "[마이크]", with: "")
+                        .replacingOccurrences(of: "[Mac 재생음]", with: "")
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                Button {
+                    liveCaptionCollapsed = false
+                } label: {
+                    HStack(spacing: 7) {
+                        Label("실시간 STT 자막 · 역번역", systemImage: "waveform")
+                            .font(.caption.bold())
+                            .foregroundStyle(.blue)
+                            .fixedSize()
+                        if model.listening {
+                            Text(model.micMuted ? "음소거됨" : "수신 중")
+                                .font(.caption2.bold())
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background((model.micMuted ? Color.red : Color.green).opacity(0.15), in: Capsule())
+                                .foregroundStyle(model.micMuted ? .red : .green)
+                                .fixedSize()
+                        }
+                        if let snippet = latestSnippet, !snippet.isEmpty {
+                            Text("· \(snippet)")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        Spacer(minLength: 4)
+                        Label("펼치기", systemImage: "chevron.down")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 7).padding(.vertical, 2)
+                            .background(Color.blue.opacity(0.12), in: Capsule())
+                            .foregroundStyle(.blue)
+                            .fixedSize()
+                    }
+                    .padding(.horizontal, 9).padding(.vertical, 6)
+                    .background(Color.blue.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.blue.opacity(0.16), lineWidth: 0.8))
+                }
+                .buttonStyle(.plain)
+                .help("실시간 STT 자막 · 역번역 패널 펼치기")
+            } else {
             HStack(spacing: 6) {
-                Label("실시간 STT 자막 · 역번역", systemImage: "waveform")
-                    .font(.subheadline.bold())
-                    .foregroundStyle(.blue)
+                Button {
+                    liveCaptionCollapsed = true
+                } label: {
+                    Label("실시간 STT 자막 · 역번역", systemImage: "waveform")
+                        .font(.subheadline.bold())
+                        .foregroundStyle(.blue)
+                }
+                .buttonStyle(.plain)
+                .help("클릭하면 실시간 STT 자막 · 역번역 패널을 접습니다")
                 Spacer()
                 Text("\(Int(model.sttAppearance.fontSize))pt")
                     .font(.caption2.monospacedDigit())
@@ -1184,6 +2651,17 @@ struct PresentationWorkspaceView: View {
                         .background((model.micMuted ? Color.red : Color.green).opacity(0.15), in: Capsule())
                         .foregroundStyle(model.micMuted ? .red : .green)
                 }
+                Button {
+                    liveCaptionCollapsed = true
+                } label: {
+                    Image(systemName: "chevron.up")
+                        .font(.caption2.weight(.semibold))
+                        .frame(width: 20, height: 20)
+                        .background(Color.secondary.opacity(0.12), in: Circle())
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("실시간 STT 자막 · 역번역 패널 접기 (체크리스트 · 질문기록 · 표현 사전 넓게 보기)")
             }
 
             LiveSTTCaptionRow(
@@ -1256,9 +2734,7 @@ struct PresentationWorkspaceView: View {
             }
             .frame(height: 7)
             .contentShape(Rectangle())
-            .onHover { hovering in
-                if hovering { NSCursor.resizeUpDown.push() } else { NSCursor.pop() }
-            }
+            .verticalResizeHoverCursor()
             .gesture(
                 DragGesture(minimumDistance: 1)
                     .onChanged { value in
@@ -1269,6 +2745,7 @@ struct PresentationWorkspaceView: View {
                     .onEnded { _ in liveCaptionDragStart = nil }
             )
             .help("위아래로 드래그하여 실시간 STT 자막 창 높이를 조절합니다")
+            }
         }
     }
 
@@ -1761,15 +3238,25 @@ struct PresentationWorkspaceView: View {
                 .help("방금 나온 질문의 음성과 텍스트를 질문기록에 따로 저장 (⌥⌘Q)")
 
                 Button {
-                    qaShowingPostIts.toggle()
+                    qaCompanionMode = (qaCompanionMode == .questions) ? .liveCoach : .questions
                 } label: {
                     Label(qCount > 0 ? "질문기록 (\(qCount))" : "질문기록", systemImage: "note.text")
                 }
                 .controlSize(.mini)
                 .buttonStyle(.bordered)
-                .tint(qaShowingPostIts ? .orange : .secondary)
+                .tint(qaCompanionMode == .questions ? .orange : .secondary)
 
-                if !qaShowingPostIts {
+                Button {
+                    qaCompanionMode = (qaCompanionMode == .dictionary) ? .liveCoach : .dictionary
+                } label: {
+                    Label("표현 사전", systemImage: "book.closed.fill")
+                }
+                .controlSize(.mini)
+                .buttonStyle(.bordered)
+                .tint(qaCompanionMode == .dictionary ? .indigo : .secondary)
+                .help("화상 미팅·세미나 핵심 동사 및 발표 표현 사전 열기")
+
+                if qaCompanionMode == .liveCoach {
                     Button {
                         Task { await model.advise() }
                     } label: {
@@ -1782,9 +3269,12 @@ struct PresentationWorkspaceView: View {
             .padding(.horizontal, 10).padding(.vertical, 6)
             .background(Color.teal.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
 
-            if qaShowingPostIts {
+            switch qaCompanionMode {
+            case .questions:
                 PresentationQuestionNotesView(model: model)
-            } else {
+            case .dictionary:
+                PresentationDictionaryView(model: model)
+            case .liveCoach:
                 VSplitView {
                     TranslationView(model: model)
                         .frame(minHeight: 160, idealHeight: 230)

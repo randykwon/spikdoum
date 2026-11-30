@@ -30,6 +30,17 @@ if [[ -z "$SIGN_IDENTITY" ]]; then
         echo "경고: 유효한 코드 서명 인증서가 없어 임시 서명(-)을 사용합니다. ./scripts/setup-signing.sh 로 인증서를 1회 설정하면 리빌드 시 권한이 유지됩니다." >&2
     fi
 fi
-codesign --force --deep --sign "$SIGN_IDENTITY" "$APP"
+# Sign embedded Mach-O binaries inside-out (Apple recommends avoiding deprecated --deep).
+sign_inside_out() {
+    local app_path="$1"
+    local identity="$2"
+    while IFS= read -r -d '' bin; do
+        if file "$bin" | grep -q 'Mach-O'; then
+            codesign --force --sign "$identity" "$bin"
+        fi
+    done < <(find "$app_path/Contents/Resources" -type f \( -perm -111 -o -name '*.dylib' -o -name '*.so' \) -print0)
+    codesign --force --sign "$identity" "$app_path"
+}
+sign_inside_out "$APP" "$SIGN_IDENTITY"
 echo "Signed with: $SIGN_IDENTITY"
 echo "$APP"

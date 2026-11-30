@@ -229,36 +229,45 @@ final class LearningWindowCapturer: ObservableObject {
                 configuration: config
             )
 
-            let fingerprint = LearningScreenDiff.luminanceFingerprint(of: cgImage)
-            if onlyIfChanged && !LearningScreenDiff.shouldSaveAutoCapture(
-                previousFingerprint: lastFingerprint,
-                currentFingerprint: fingerprint
-            ) {
-                return .success(nil)
-            }
-            lastFingerprint = fingerprint
-
-            let folder = RecordingStorage.conversationFolder(for: conversationID, root: recordingsRoot)
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let filename = "screen-\(UUID().uuidString).jpg"
-            let url = folder.appendingPathComponent(filename)
-
-            let rep = NSBitmapImageRep(cgImage: cgImage)
-            guard let jpegData = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.84]) else {
-                return .failure(CloudFailure(message: "캡처 이미지 인코딩에 실패했습니다."))
-            }
-            try jpegData.write(to: url, options: .atomic)
-
+            let previousFingerprint = lastFingerprint
             let appName = scWindow.owningApplication?.applicationName ?? "창"
             let title = (scWindow.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+            // Offload perceptual diffing, JPEG encoding, and atomic disk I/O off @MainActor.
+            let processed: (fingerprint: [UInt8], outcome: CaptureOutcome?) = try await Task.detached(priority: .utility) {
+                let fingerprint = LearningScreenDiff.luminanceFingerprint(of: cgImage)
+                if onlyIfChanged && !LearningScreenDiff.shouldSaveAutoCapture(
+                    previousFingerprint: previousFingerprint,
+                    currentFingerprint: fingerprint
+                ) {
+                    return (fingerprint, nil)
+                }
+                let folder = RecordingStorage.conversationFolder(for: conversationID, root: recordingsRoot)
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let filename = "screen-\(UUID().uuidString).jpg"
+                let url = folder.appendingPathComponent(filename)
+
+                let rep = NSBitmapImageRep(cgImage: cgImage)
+                guard let jpegData = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.84]) else {
+                    throw CloudFailure(message: "캡처 이미지 인코딩에 실패했습니다.")
+                }
+                try jpegData.write(to: url, options: .atomic)
+                let outcome = CaptureOutcome(
+                    filename: filename,
+                    windowTitle: title.isEmpty ? appName : title,
+                    appName: appName,
+                    pixelWidth: cgImage.width,
+                    pixelHeight: cgImage.height
+                )
+                return (fingerprint, outcome)
+            }.value
+
+            guard let outcome = processed.outcome else {
+                return .success(nil)
+            }
+            lastFingerprint = processed.fingerprint
             lastError = nil
-            return .success(CaptureOutcome(
-                filename: filename,
-                windowTitle: title.isEmpty ? appName : title,
-                appName: appName,
-                pixelWidth: cgImage.width,
-                pixelHeight: cgImage.height
-            ))
+            return .success(outcome)
         } catch {
             let msg = "화면 캡처 실패: \(error.localizedDescription)"
             lastError = msg

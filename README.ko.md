@@ -125,10 +125,10 @@ open dist/SpikDoum.app
 
 ## 개인정보 및 로컬 저장
 
-- 대화 원문·번역·조언·키워드·요약 및 선택적 `.m4a` 녹음 파일은 `~/Library/Application Support/SpikDoum/`에 로컬 저장됩니다.
+- 대화 원문·번역·조언·키워드·요약 및 선택적 `.m4a` 녹음·온라인 교육 모드 강의 창 캡처(`.jpg`)는 `~/Library/Application Support/SpikDoum/`에 로컬 저장됩니다.
 - 다운로드하거나 직접 추가한 모델은 `~/Library/Application Support/SpikDoum/ManagedModels/`에 보관됩니다.
 - 외부 API 키(OpenAI, Deepgram, Azure, 로컬 서버)는 macOS 키체인(`dev.spikdoum.api`)에 안전하게 보관됩니다.
-- 앱 내 자체 `whisper-server`(`127.0.0.1:18880`)와 `llama-server`(`127.0.0.1:18881`)는 루프백 주소에만 바인딩하며 실행마다 새 Bearer 인증 토큰과 부모 프로세스 종료 감지 가드를 적용합니다.
+- 앱 내 자체 `whisper-server`(`127.0.0.1:18880`)와 `llama-server`(`127.0.0.1:18881`, `127.0.0.1:18884`)는 루프백 주소에만 바인딩하며 실행마다 새 Bearer 인증 토큰과 부모 프로세스 종료 감지 가드를 적용합니다.
 - 대화를 기록·전사하기 전 상대방에게 수집 사실을 알린 뒤 사용하세요.
 
 ---
@@ -139,7 +139,7 @@ open dist/SpikDoum.app
 swift test
 ```
 
-STT 정책, 번역 묶음·언어 전환 재번역, Whisper 노이즈 정리, CJK 토큰 예산, 2개 언어 코치 파싱, 패널 순서 저장, 대화 저장·검색·다시 재생·내보내기, 검증된 19종 모델 카탈로그 및 로컬 모델 추가까지 **총 88개 단위 테스트**를 실행합니다.
+STT 정책, 번역 묶음·언어 전환 재번역, Whisper 노이즈 정리, CJK 토큰 예산, 2개 언어 코치 파싱, 2D 패널 배치 저장, 오디오 라우팅·마이크 중단 감지 및 RMS 유틸리티, 대화 저장·손상 백업·검색·다시 재생·내보내기, 발표 표현 사전·큐카드 가독성·실시간 언급 추적·단어별 발화 밑줄·그래픽 발표 플로우·라인별 빠른 수정 및 로컬 LLM 추천문구·자동 질문 감지·PPT 노트 양방향 반영, 검증된 모델 카탈로그 및 로컬 모델 비동기 추가까지 **총 169개 단위 테스트**를 실행합니다.
 
 실제 모델 다운로드·추론 통합 테스트:
 
@@ -155,7 +155,7 @@ SPIKDOUM_MANAGED_E2E=1 swift test --filter managedRuntimeDownloadsTranscribesTra
 .
 ├── Package.swift                 # SwiftPM 패키지 정의 (macOS 26, SpikDoum + SpikDoumTests)
 ├── Sources/SpikDoum/             # SwiftUI UI, 오디오 수집, STT, 번역, 코칭, 다시 재생
-├── Tests/SpikDoumTests/          # 88개 Swift Testing 단위 테스트
+├── Tests/SpikDoumTests/          # 169개 Swift Testing 단위 테스트
 ├── Resources/                    # Info.plist, AppIcon.icns/.png, ManagedRuntimeNotice.md
 ├── worker/                       # Python sherpa-onnx 화자 분리 워커
 └── scripts/                      # 앱 빌드, 코드 서명, 네이티브 런타임, 워커, DMG 스크립트

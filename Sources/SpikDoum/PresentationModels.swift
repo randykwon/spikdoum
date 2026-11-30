@@ -197,15 +197,28 @@ struct PresentationSession: Codable, Equatable, Sendable {
     var elapsedSeconds: TimeInterval = 0
     var sectionElapsed: [String: TimeInterval] = [:]
     var inQAMode: Bool = false
-    var cueCardFontSize: Double = 20
+    var cueCardFontSize: Double = {
+        let saved = UserDefaults.standard.double(forKey: "presentationCueCardFontSizeV1")
+        return saved >= 12 && saved <= 36 ? saved : 20
+    }()
     var linkedDeckName: String? = nil
     var linkedDeckPath: String? = nil
     var linkedDeckNotesHash: String? = nil
     var linkedDeckSyncedAt: Date? = nil
     var questionNotes: [PresentationQuestionNote]? = nil
+    var autoMentionedCues: [String: Date]? = nil
+    var spokenCueOverrides: [String: Bool]? = nil
 
     var resolvedQuestionNotes: [PresentationQuestionNote] {
         questionNotes ?? []
+    }
+
+    var resolvedAutoMentionedCues: [String: Date] {
+        autoMentionedCues ?? [:]
+    }
+
+    var resolvedSpokenCueOverrides: [String: Bool] {
+        spokenCueOverrides ?? [:]
     }
 
     static func notesFingerprint(_ text: String) -> String {
@@ -228,6 +241,8 @@ struct PresentationSession: Codable, Equatable, Sendable {
         copy.sectionElapsed = [:]
         copy.inQAMode = false
         copy.questionNotes = []
+        copy.autoMentionedCues = nil
+        copy.spokenCueOverrides = nil
         copy.checklist = checklist.map { item in
             PresentationChecklistItem(
                 id: UUID(),
@@ -333,6 +348,545 @@ enum PresentationNotesParser {
         stripped.removeSubrange(fullRange)
         let title = stripped.trimmingCharacters(in: .whitespacesAndNewlines)
         return (title.isEmpty ? raw : title, minutes)
+    }
+
+    private static let emptyNotePlaceholder = "(발표 메모를 추가하세요)"
+    private static let slidePreviewPrefix = "슬라이드 화면:"
+
+    /// Extracts editable text for quick inline cue-card editing, keeping delivery notes (`> ...`)
+    /// while hiding auto-generated slide screen previews (`> 슬라이드 화면: ...`) so they remain preserved.
+    static func editableNotesText(for card: PresentationCueCard) -> String {
+        var lines: [String] = []
+        for raw in card.bodyLines {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed == emptyNotePlaceholder || trimmed == "- \(emptyNotePlaceholder)" { continue }
+            if !trimmed.isEmpty { lines.append(trimmed) }
+        }
+        for sub in card.subNotes {
+            let trimmed = sub.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !trimmed.hasPrefix(slidePreviewPrefix) else { continue }
+            lines.append("> \(trimmed)")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// Converts a cue card back into clean PowerPoint / Keynote speaker notes text.
+    /// Strips leading Markdown list markers added during import and excludes auto-generated `슬라이드 화면:` previews.
+    static func speakerNotesText(from card: PresentationCueCard) -> String {
+        var lines: [String] = []
+        for raw in card.bodyLines {
+            let cleaned = stripSingleMarkdownBullet(raw)
+            guard !cleaned.isEmpty, cleaned != emptyNotePlaceholder else { continue }
+            lines.append(cleaned)
+        }
+        for sub in card.subNotes {
+            let trimmed = sub.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !trimmed.hasPrefix(slidePreviewPrefix) else { continue }
+            lines.append("> \(trimmed)")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// Maps each cue card (`1`-based slide number) to its serialized PowerPoint speaker notes string.
+    static func speakerNotesBySlide(from markdown: String) -> [Int: String] {
+        let cards = parse(markdown)
+        var result: [Int: String] = [:]
+        for card in cards {
+            result[card.index + 1] = speakerNotesText(from: card)
+        }
+        return result
+    }
+
+    /// Computes only the slide numbers whose speaker notes differ from a previous baseline snapshot.
+    static func changedSlideNumbers(currentMarkdown: String, baselineNotesBySlide: [Int: String]) -> [Int] {
+        let current = speakerNotesBySlide(from: currentMarkdown)
+        return current.keys.sorted().filter { slideNum in
+            current[slideNum] != baselineNotesBySlide[slideNum]
+        }
+    }
+
+    /// Replaces only the editable body of a single cue card in `markdown` while keeping
+    /// its heading/duration, auto-generated `> 슬라이드 화면:` preview, and all other cards byte-for-byte intact.
+    static func replacingCardBody(in markdown: String, at cardIndex: Int, with editedBody: String) -> String {
+        let normalized = markdown.replacingOccurrences(of: "\r\n", with: "\n")
+        let normalizedEdit = editedBody
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+
+        if normalized.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let body = normalizedEdit.isEmpty ? ["- \(emptyNotePlaceholder)"] : normalizedEdit.map { formatEditableLine($0) }
+            return (["# 슬라이드 \(cardIndex + 1)"] + body).joined(separator: "\n")
+        }
+
+        let rawLines = normalized.components(separatedBy: "\n")
+        struct RawSection {
+            var headingLine: String?
+            var contentLines: [String]
+        }
+
+        var sections: [RawSection] = []
+        var curHeading: String? = nil
+        var curLines: [String] = []
+        var hasContent = false
+
+        func flushSection() {
+            guard curHeading != nil || hasContent else { return }
+            sections.append(RawSection(headingLine: curHeading, contentLines: curLines))
+            curHeading = nil
+            curLines = []
+            hasContent = false
+        }
+
+        for line in rawLines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed == "---" || trimmed == "***" {
+                flushSection()
+                continue
+            }
+            if trimmed.hasPrefix("#") {
+                flushSection()
+                curHeading = line
+            } else {
+                if !trimmed.isEmpty { hasContent = true }
+                if curHeading != nil || hasContent {
+                    curLines.append(line)
+                }
+            }
+        }
+        flushSection()
+
+        guard sections.indices.contains(cardIndex) else { return markdown }
+
+        let preservedPreviews = sections[cardIndex].contentLines.filter { line in
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard trimmed.hasPrefix(">") else { return false }
+            let body = trimmed.dropFirst().trimmingCharacters(in: .whitespaces)
+            return body.hasPrefix(slidePreviewPrefix)
+        }
+
+        var rebuiltLines: [String] = []
+        if normalizedEdit.isEmpty {
+            rebuiltLines.append("- \(emptyNotePlaceholder)")
+        } else {
+            rebuiltLines.append(contentsOf: normalizedEdit.map { formatEditableLine($0) })
+        }
+        rebuiltLines.append(contentsOf: preservedPreviews)
+        sections[cardIndex].contentLines = rebuiltLines
+
+        return sections.map { section in
+            var block: [String] = []
+            if let heading = section.headingLine {
+                block.append(heading)
+            }
+            var trimmedContent = section.contentLines
+            while let last = trimmedContent.last, last.trimmingCharacters(in: .whitespaces).isEmpty {
+                trimmedContent.removeLast()
+            }
+            block.append(contentsOf: trimmedContent)
+            return block.joined(separator: "\n")
+        }.joined(separator: "\n\n")
+    }
+
+    private static func stripSingleMarkdownBullet(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        for prefix in ["- ", "* ", "• "] {
+            if trimmed.hasPrefix(prefix) {
+                return String(trimmed.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+            }
+        }
+        return trimmed
+    }
+
+    private static func formatEditableLine(_ trimmed: String) -> String {
+        if trimmed.hasPrefix(">") || trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("• ") {
+            return trimmed
+        }
+        return "- \(trimmed)"
+    }
+
+    /// Extracts structured per-line editable rows from a cue card (script lines + user stage tips,
+    /// hiding auto-generated `> 슬라이드 화면:` previews so they stay safely preserved on save).
+    static func editableLines(for card: PresentationCueCard) -> [CueCardEditableLine] {
+        var rows: [CueCardEditableLine] = []
+        for raw in card.bodyLines {
+            let cleaned = stripSingleMarkdownBullet(raw)
+            guard !cleaned.isEmpty, cleaned != emptyNotePlaceholder else { continue }
+            rows.append(CueCardEditableLine(kind: .script, text: cleaned))
+        }
+        for sub in card.subNotes {
+            let trimmed = sub.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !trimmed.hasPrefix(slidePreviewPrefix) else { continue }
+            rows.append(CueCardEditableLine(kind: .stageNote, text: trimmed))
+        }
+        return rows
+    }
+
+    /// Builds the exact list of lines to commit when saving either a single line (`applyingLineID != nil`)
+    /// or all lines at once (`applyingLineID == nil`).
+    /// When committing a single line, all other lines retain their previously saved content so
+    /// unsaved drafts on other lines are NOT prematurely written to `notesMarkdown`.
+    static func committedLinesSnapshot(
+        from lines: [CueCardEditableLine],
+        applyingLineID: UUID? = nil
+    ) -> [CueCardEditableLine] {
+        var committed: [CueCardEditableLine] = []
+        for line in lines {
+            if let applyingLineID {
+                if line.id == applyingLineID {
+                    let trimmed = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        committed.append(CueCardEditableLine(id: line.id, kind: line.kind, text: trimmed))
+                    }
+                } else {
+                    let savedTrimmed = line.savedText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !line.isNewLine && !savedTrimmed.isEmpty {
+                        committed.append(CueCardEditableLine(id: line.id, kind: line.savedKind, text: savedTrimmed))
+                    }
+                }
+            } else {
+                let trimmed = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    committed.append(CueCardEditableLine(id: line.id, kind: line.kind, text: trimmed))
+                }
+            }
+        }
+        return committed
+    }
+
+    /// Serializes structured editable lines and replaces only `cardIndex`'s editable section in `markdown`.
+    static func replacingCardLines(
+        in markdown: String,
+        at cardIndex: Int,
+        with lines: [CueCardEditableLine]
+    ) -> String {
+        let body = lines.compactMap(\.markdownLine).joined(separator: "\n")
+        return replacingCardBody(in: markdown, at: cardIndex, with: body)
+    }
+
+    /// Replaces a single line inside `cardIndex`'s `bodyLines` (using its exact `bodyLineIndex`)
+    /// while preserving all other lines, stage notes, headings, durations, and `> 슬라이드 화면:` previews.
+    static func replacingBodyLine(
+        in markdown: String,
+        cardIndex: Int,
+        bodyLineIndex: Int,
+        with newText: String
+    ) -> String {
+        let cards = parse(markdown)
+        guard cards.indices.contains(cardIndex) else { return markdown }
+        let card = cards[cardIndex]
+        guard card.bodyLines.indices.contains(bodyLineIndex) else { return markdown }
+
+        let cleanedNew = stripSingleMarkdownBullet(newText)
+        var rebuilt: [CueCardEditableLine] = []
+        for (idx, raw) in card.bodyLines.enumerated() {
+            if idx == bodyLineIndex {
+                if !cleanedNew.isEmpty {
+                    rebuilt.append(CueCardEditableLine(kind: .script, text: cleanedNew))
+                }
+            } else {
+                let cleaned = stripSingleMarkdownBullet(raw)
+                if !cleaned.isEmpty && cleaned != emptyNotePlaceholder {
+                    rebuilt.append(CueCardEditableLine(kind: .script, text: cleaned))
+                }
+            }
+        }
+        for sub in card.subNotes {
+            let trimmed = sub.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !trimmed.hasPrefix(slidePreviewPrefix) else { continue }
+            rebuilt.append(CueCardEditableLine(kind: .stageNote, text: trimmed))
+        }
+        return replacingCardLines(in: markdown, at: cardIndex, with: rebuilt)
+    }
+}
+
+enum CueCardEditableLineKind: String, Equatable, Sendable {
+    case script
+    case stageNote
+
+    var label: String {
+        switch self {
+        case .script: return "대본"
+        case .stageNote: return "무대 팁"
+        }
+    }
+}
+
+struct CueCardEditableLine: Identifiable, Equatable, Sendable {
+    var id: UUID = UUID()
+    var kind: CueCardEditableLineKind
+    var text: String
+    var savedKind: CueCardEditableLineKind
+    var savedText: String
+    var isNewLine: Bool = false
+
+    init(
+        id: UUID = UUID(),
+        kind: CueCardEditableLineKind,
+        text: String,
+        savedKind: CueCardEditableLineKind? = nil,
+        savedText: String? = nil,
+        isNewLine: Bool = false
+    ) {
+        self.id = id
+        self.kind = kind
+        self.text = text
+        self.savedKind = savedKind ?? kind
+        self.savedText = savedText ?? text
+        self.isNewLine = isNewLine
+    }
+
+    var isDirty: Bool {
+        if isNewLine {
+            return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        return kind != savedKind
+            || text.trimmingCharacters(in: .whitespacesAndNewlines) != savedText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var markdownLine: String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        switch kind {
+        case .script:
+            if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("• ") {
+                return trimmed
+            }
+            return "- \(trimmed)"
+        case .stageNote:
+            return trimmed.hasPrefix(">") ? trimmed : "> \(trimmed)"
+        }
+    }
+
+    mutating func markSaved() {
+        savedKind = kind
+        savedText = text
+        isNewLine = false
+    }
+
+    mutating func revert() {
+        kind = savedKind
+        text = isNewLine ? "" : savedText
+    }
+}
+
+struct CueCardPhraseSuggestion: Identifiable, Equatable, Sendable {
+    var id: UUID = UUID()
+    var styleLabel: String
+    var phrase: String
+    var nuance: String
+}
+
+struct CueCardPhraseSuggestionResult: Equatable, Sendable {
+    var targetKey: String
+    var sourceLine: String
+    var modelLabel: String
+    var suggestions: [CueCardPhraseSuggestion]
+}
+
+enum CueCardPhraseSuggester {
+    static func buildPrompt(
+        line: String,
+        slideTitle: String,
+        surroundingLines: [String],
+        isKoreanLine: Bool,
+        languageName: String? = nil
+    ) -> (instructions: String, input: String) {
+        let langName: String = {
+            if let explicit = languageName?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+                return explicit
+            }
+            return isKoreanLine ? "한국어" : "English"
+        }()
+        let instructions = """
+        You are an executive presentation speech coach. Rewrite the user's current cue-card sentence into 3 improved spoken alternatives that sound natural, clear, and impactful when spoken aloud on stage.
+        Rules:
+        - Keep EVERY exact number, metric, percentage, product name, and factual meaning intact. Do not invent facts.
+        - Write each "phrase" strictly in \(langName) (same language as the original sentence), ready to speak aloud.
+        - Provide 3 distinct styles:
+          1) "자연스럽게" (smooth, natural spoken flow)
+          2) "간결·임팩트" (shorter, punchier executive emphasis)
+          3) "설득력·전문적" (confident, persuasive tone)
+        - Write "nuance" as a very short Korean explanation (under 30 Korean characters) of how this phrasing improves delivery.
+        - Respond ONLY with valid JSON:
+          {"suggestions":[{"style":"자연스럽게","phrase":"...","nuance":"..."},{"style":"간결·임팩트","phrase":"...","nuance":"..."},{"style":"설득력·전문적","phrase":"...","nuance":"..."}]}
+        """
+
+        var contextParts: [String] = []
+        if !slideTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            contextParts.append("Slide Title: \(slideTitle)")
+        }
+        let neighbors = surroundingLines
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && $0 != line }
+            .prefix(3)
+        if !neighbors.isEmpty {
+            contextParts.append("Context on this slide:\n" + neighbors.map { "- \($0)" }.joined(separator: "\n"))
+        }
+        contextParts.append("Current line to improve:\n\(line)")
+        return (instructions, contextParts.joined(separator: "\n\n"))
+    }
+
+    /// Reconstructs a cue-card body line when replacing the spoken phrase of a formatted cue point,
+    /// preserving any existing leading number badge (`1. `) or inline lead label (`핵심: ` / `[핵심] `)
+    /// unless the suggested phrase already includes it.
+    static func applyingSuggestion(
+        _ phrase: String,
+        numberBadge: String?,
+        leadLabel: String?
+    ) -> String {
+        let cleaned = phrase.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return cleaned }
+
+        var body = cleaned
+        let trimmedNum = numberBadge?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let num = trimmedNum, !num.isEmpty {
+            for prefix in ["\(num). ", "\(num)) ", "\(num).", "\(num))"] {
+                if body.hasPrefix(prefix) {
+                    body = String(body.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+                    break
+                }
+            }
+        }
+
+        if let lead = leadLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !lead.isEmpty {
+            let lower = body.lowercased()
+            let leadLower = lead.lowercased()
+            let alreadyHasLead = lower.hasPrefix("\(leadLower):")
+                || lower.hasPrefix("\(leadLower) :")
+                || lower.hasPrefix("\(leadLower)：")
+                || lower.hasPrefix("[\(leadLower)]")
+            if !alreadyHasLead {
+                body = "\(lead): \(body)"
+            }
+        }
+
+        if let num = trimmedNum, !num.isEmpty {
+            body = "\(num). \(body)"
+        }
+        return body
+    }
+
+    static func parseSuggestions(from rawOutput: String, originalLine: String) -> [CueCardPhraseSuggestion] {
+        var cleaned = stripReasoningAndFences(rawOutput)
+        let originalNorm = originalLine.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        // Try strict JSON decoding (object with `suggestions` or direct JSON array).
+        if let jsonRangeStart = cleaned.firstIndex(where: { $0 == "{" || $0 == "[" }),
+           let jsonRangeEnd = cleaned.lastIndex(where: { $0 == "}" || $0 == "]" }),
+           jsonRangeStart <= jsonRangeEnd {
+            let slice = String(cleaned[jsonRangeStart...jsonRangeEnd])
+            if let data = slice.data(using: .utf8) {
+                if let parsed = decodeJSONSuggestions(from: data, originalNorm: originalNorm), !parsed.isEmpty {
+                    return Array(parsed.prefix(4))
+                }
+            }
+            cleaned = slice
+        }
+
+        // Resilient fallback if a compact local model emits numbered or bulleted lines instead of JSON.
+        let defaultStyles = ["자연스럽게", "간결·임팩트", "설득력·전문적"]
+        let rawLines = rawOutput
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .components(separatedBy: "\n")
+            .map { line -> String in
+                var s = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let range = s.range(of: #"^(?:\d+[\.\)]\s*|[-*•]\s*)"#, options: .regularExpression) {
+                    s.removeSubrange(range)
+                }
+                return s.trimmingCharacters(in: CharacterSet(charactersIn: "\"'“” "))
+            }
+            .filter { s in
+                s.count >= 6
+                    && !s.hasPrefix("{")
+                    && !s.hasPrefix("}")
+                    && !s.hasPrefix("[")
+                    && !s.hasPrefix("]")
+                    && !s.hasPrefix("```")
+                    && !s.lowercased().hasPrefix("\"style\"")
+                    && s.lowercased() != originalNorm
+            }
+
+        var seen = Set<String>()
+        var fallback: [CueCardPhraseSuggestion] = []
+        for line in rawLines {
+            let key = line.lowercased()
+            guard seen.insert(key).inserted else { continue }
+            let style = defaultStyles[min(fallback.count, defaultStyles.count - 1)]
+            fallback.append(CueCardPhraseSuggestion(styleLabel: style, phrase: line, nuance: "발표용 추천 표현"))
+            if fallback.count >= 3 { break }
+        }
+        return fallback
+    }
+
+    private struct SuggestionDTO: Decodable {
+        var style: String?
+        var tone: String?
+        var label: String?
+        var phrase: String?
+        var text: String?
+        var suggestion: String?
+        var nuance: String?
+        var reason: String?
+        var tip: String?
+    }
+
+    private struct WrapperDTO: Decodable {
+        var suggestions: [SuggestionDTO]?
+        var alternatives: [SuggestionDTO]?
+        var items: [SuggestionDTO]?
+    }
+
+    private static func decodeJSONSuggestions(from data: Data, originalNorm: String) -> [CueCardPhraseSuggestion]? {
+        let dtos: [SuggestionDTO]
+        if let wrapper = try? JSONDecoder().decode(WrapperDTO.self, from: data),
+           let list = wrapper.suggestions ?? wrapper.alternatives ?? wrapper.items {
+            dtos = list
+        } else if let direct = try? JSONDecoder().decode([SuggestionDTO].self, from: data) {
+            dtos = direct
+        } else {
+            return nil
+        }
+
+        let defaultStyles = ["자연스럽게", "간결·임팩트", "설득력·전문적"]
+        var seen = Set<String>()
+        var result: [CueCardPhraseSuggestion] = []
+        for (idx, dto) in dtos.enumerated() {
+            let phrase = (dto.phrase ?? dto.text ?? dto.suggestion ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !phrase.isEmpty else { continue }
+            let norm = phrase.lowercased()
+            guard norm != originalNorm, seen.insert(norm).inserted else { continue }
+            let style = (dto.style ?? dto.tone ?? dto.label ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let nuance = (dto.nuance ?? dto.reason ?? dto.tip ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            result.append(CueCardPhraseSuggestion(
+                styleLabel: style.isEmpty ? defaultStyles[min(idx, defaultStyles.count - 1)] : style,
+                phrase: phrase,
+                nuance: nuance
+            ))
+        }
+        return result
+    }
+
+    private static func stripReasoningAndFences(_ raw: String) -> String {
+        var s = raw
+        if let regex = try? NSRegularExpression(pattern: #"<think>[\s\S]*?</think>"#, options: [.caseInsensitive]) {
+            s = regex.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "")
+        }
+        s = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasPrefix("```") {
+            var lines = s.components(separatedBy: "\n")
+            lines.removeFirst()
+            if lines.last?.trimmingCharacters(in: .whitespaces).hasPrefix("```") == true {
+                lines.removeLast()
+            }
+            s = lines.joined(separator: "\n")
+        }
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 

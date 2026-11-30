@@ -136,9 +136,18 @@ extension AppModel {
                 recordingConversationID = nil
             }
             let qRecorder = questionAudioRecorder
+            let micMeter = micLevelMonitor
+            let micMeterThrottle = MicTapHealthTracker()
+            micMeter.level = 0
             let micAudioSink: ((AVAudioPCMBuffer) -> Void)? = { buffer in
                 if shouldRecord { recorder.append(buffer, source: .mic) }
                 qRecorder.append(buffer, source: .mic)
+                if micMeterThrottle.shouldPushMeter(minInterval: 0.08) {
+                    let level = AudioBufferUtilities.meterLevel(fromRMS: AudioBufferUtilities.rms(of: buffer))
+                    Task { @MainActor in
+                        micMeter.level = level
+                    }
+                }
             }
             if !systemAudioOnly {
                 let currentInputs = (try? AudioInputDevices.list()) ?? inputDevices
@@ -154,6 +163,14 @@ extension AppModel {
                     } else {
                         presetNotice = "이전에 선택한 마이크가 연결되지 않아 시스템 기본 입력으로 자동 전환했습니다."
                     }
+                }
+                if let resolvedID = try? AudioInputDevices.resolve(uid: selectedInputUID) {
+                    activeCaptureInputDeviceID = resolvedID
+                    if let matchedName = currentInputs.first(where: { $0.id == resolvedID })?.name {
+                        activeInputName = matchedName
+                    }
+                } else {
+                    activeCaptureInputDeviceID = nil
                 }
                 if effectiveSTT == .parakeet {
                     try await parakeetMic.start(
@@ -329,9 +346,19 @@ extension AppModel {
                     UserDefaults.standard.set(error, forKey: "systemAudioDiagnosticError")
                     self.handleCaptureFailure(error)
                 } }
-                do { try await systemAudio.start(target: meetingTarget) }
-                catch { throw CaptureError.message("상대방 재생음 수집을 시작하지 못했습니다. 시스템 설정 → 개인정보 보호 및 보안 → 화면 및 시스템 오디오 기록에서 SpikDoum을 허용해주세요. \(error.localizedDescription)") }
-                speakerStatus = effectiveSTT == .parakeet ? "Parakeet TDT v3 · Apple Neural Engine 초저지연 스트리밍" : effectiveSTT == .managed ? "자체 Whisper · 실시간 슬라이딩 스트리밍 · 입력 경로 구분" : systemAudioOnly ? "Mac 재생음 전용 · Apple 음성 인식" : "마이크 + Mac 재생음 · 대괄호는 입력 경로이며 실제 화자 구분과 다릅니다"
+                do {
+                    try await systemAudio.start(target: meetingTarget)
+                    speakerStatus = effectiveSTT == .parakeet ? "Parakeet TDT v3 · Apple Neural Engine 초저지연 스트리밍" : effectiveSTT == .managed ? "자체 Whisper · 실시간 슬라이딩 스트리밍 · 입력 경로 구분" : systemAudioOnly ? "Mac 재생음 전용 · Apple 음성 인식" : "마이크 + Mac 재생음 · 대괄호는 입력 경로이며 실제 화자 구분과 다릅니다"
+                } catch {
+                    let permissionMessage = "상대방 재생음 수집을 시작하지 못했습니다. 시스템 설정 → 개인정보 보호 및 보안 → 화면 및 시스템 오디오 기록에서 SpikDoum을 허용해주세요. \(error.localizedDescription)"
+                    if systemAudioOnly {
+                        throw CaptureError.message(permissionMessage)
+                    }
+                    // Keep the user's microphone running instead of aborting both inputs when Screen Recording TCC is missing.
+                    parakeetSystem.stop(); managedSystem.stop(); systemAudio.stop(); systemSpeech.stop()
+                    audioLevelMonitor.level = 0
+                    message = "내 마이크는 계속 듣습니다. \(permissionMessage)"
+                }
             }
             sttStatus = effectiveSTT == .parakeet ? "Parakeet ANE 연결됨 · 초저지연 대기" : effectiveSTT == .managed ? "자체 STT 연결됨 · 실시간 스트리밍 대기" : systemAudioOnly ? "Mac 소리 전용 · 영어/선택 언어 인식 대기" : effectiveSTT == .deepgram ? "클라우드 연결됨 · 음성 대기" : "마이크 연결됨 · 음성 대기"
             applyMicMuteState()
@@ -340,6 +367,12 @@ extension AppModel {
             }
             listeningStartedAt = Date()
             listening = true
+            if pendingLiveCaptureRestart && !restartingForSettingsChange {
+                let queuedNotice = pendingLiveCaptureRestartNotice
+                pendingLiveCaptureRestart = false
+                pendingLiveCaptureRestartNotice = nil
+                scheduleLiveCaptureRestart(notice: queuedNotice, immediate: true)
+            }
             summaryTask = Task { [weak self] in
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(12))
@@ -361,6 +394,8 @@ extension AppModel {
             _ = audioRecorder.stopAndFinalize(); recordingConversationID = nil
             parakeetMic.stop(); parakeetSystem.stop()
             managedMic.stop(); managedSystem.stop(); systemAudio.stop(); systemSpeech.stop(); capture.stop(); cloudCapture.stop()
+            audioLevelMonitor.level = 0
+            micLevelMonitor.level = 0
             sttStatus = "시작 실패"; message = error.localizedDescription
             UserDefaults.standard.set(error.localizedDescription, forKey: "systemAudioDiagnosticError")
         }
@@ -376,6 +411,9 @@ extension AppModel {
         keywordToken = UUID()
         captureRun = UUID()
         systemAudio.stop(); systemSpeech.stop(); cloudCapture.stop()
+        activeCaptureInputDeviceID = nil
+        audioLevelMonitor.level = 0
+        micLevelMonitor.level = 0
         liveSTT.clear()
         if recordingQuestionNote {
             stopAndSaveQuestionNoteRecording()

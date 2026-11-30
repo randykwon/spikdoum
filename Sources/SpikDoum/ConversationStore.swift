@@ -9,6 +9,8 @@ final class ConversationStore: @unchecked Sendable {
     private var latest: [Conversation]?
     private var scheduled = false
 
+    private var lastWrittenData: Data?
+
     init(file: URL) {
         self.file = file
     }
@@ -16,7 +18,28 @@ final class ConversationStore: @unchecked Sendable {
     func load() throws -> [Conversation] {
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         guard FileManager.default.fileExists(atPath: file.path) else { return [] }
-        return try JSONDecoder().decode([Conversation].self, from: Data(contentsOf: file))
+        let data = try Data(contentsOf: file)
+        let decoded = try JSONDecoder().decode([Conversation].self, from: data)
+        lock.lock()
+        lastWrittenData = data
+        lock.unlock()
+        return decoded
+    }
+
+    /// Copies an unreadable `conversations.json` to a timestamped `.corrupted.` backup file
+    /// so user history is never permanently lost if recovery starts a fresh store.
+    func backupCorruptedFile(now: Date = Date()) throws -> URL? {
+        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        let stamp = formatter.string(from: now).replacingOccurrences(of: ":", with: "-")
+        let backupURL = file.deletingLastPathComponent()
+            .appendingPathComponent("conversations.corrupted.\(stamp).json")
+        if FileManager.default.fileExists(atPath: backupURL.path) {
+            try FileManager.default.removeItem(at: backupURL)
+        }
+        try FileManager.default.copyItem(at: file, to: backupURL)
+        return backupURL
     }
 
     func saveAsync(_ conversations: [Conversation], onError: @escaping @Sendable (String) -> Void) {
@@ -34,12 +57,11 @@ final class ConversationStore: @unchecked Sendable {
     func saveSync(_ conversations: [Conversation]) throws {
         lock.lock()
         latest = nil
-        scheduled = false
         lock.unlock()
         var failure: Error?
         queue.sync {
             do {
-                try Self.write(conversations, to: self.file)
+                try self.writeIfChanged(conversations)
             } catch {
                 failure = error
             }
@@ -50,7 +72,6 @@ final class ConversationStore: @unchecked Sendable {
     func cancelAndDrain() {
         lock.lock()
         latest = nil
-        scheduled = false
         lock.unlock()
         queue.sync {}
     }
@@ -68,15 +89,23 @@ final class ConversationStore: @unchecked Sendable {
             lock.unlock()
             guard let snapshot else { return }
             do {
-                try Self.write(snapshot, to: file)
+                try writeIfChanged(snapshot)
             } catch {
                 onError("기록 저장 실패: \(error.localizedDescription)")
             }
         }
     }
 
-    private static func write(_ conversations: [Conversation], to file: URL) throws {
+    private func writeIfChanged(_ conversations: [Conversation]) throws {
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try JSONEncoder().encode(conversations).write(to: file, options: .atomic)
+        let encoded = try JSONEncoder().encode(conversations)
+        lock.lock()
+        let unchanged = (lastWrittenData == encoded) && FileManager.default.fileExists(atPath: file.path)
+        lock.unlock()
+        if unchanged { return }
+        try encoded.write(to: file, options: .atomic)
+        lock.lock()
+        lastWrittenData = encoded
+        lock.unlock()
     }
 }

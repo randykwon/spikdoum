@@ -102,11 +102,21 @@ struct EngineSettings: Codable, Equatable {
 }
 enum SecretStore {
     static let service = "dev.spikdoum.api"
-    private static let legacyService = "dev.speakhelper.api"
-    static func read(_ name: String) -> String {
-        for candidate in [service, legacyService] {
-            let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: candidate,
-                                       kSecAttrAccount as String: name, kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
+    static let legacyService = "dev.speakhelper.api"
+
+    static func normalizedValue(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func read(_ name: String, services: [String] = [service, legacyService]) -> String {
+        for candidate in services {
+            let query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: candidate,
+                kSecAttrAccount as String: name,
+                kSecReturnData as String: true,
+                kSecMatchLimit as String: kSecMatchLimitOne
+            ]
             var item: CFTypeRef?
             if SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
                let data = item as? Data,
@@ -116,22 +126,40 @@ enum SecretStore {
         }
         return ""
     }
-    static func write(_ value: String, name: String) throws {
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: name]
-        let bytes = Data(value.trimmingCharacters(in: .whitespacesAndNewlines).utf8)
-        let status: OSStatus
-        if value.isEmpty {
-            status = SecItemDelete(query as CFDictionary)
-        } else {
-            let update = SecItemUpdate(query as CFDictionary, [kSecValueData as String: bytes] as CFDictionary)
-            if update == errSecItemNotFound {
-                var insert = query
-                insert[kSecValueData as String] = bytes
-                insert[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-                status = SecItemAdd(insert as CFDictionary, nil)
-            } else { status = update }
+
+    static func write(_ value: String, name: String, primaryService: String = service, legacyServices: [String] = [legacyService]) throws {
+        let trimmed = normalizedValue(value)
+        if trimmed.isEmpty {
+            for candidate in [primaryService] + legacyServices {
+                let deleteQuery: [String: Any] = [
+                    kSecClass as String: kSecClassGenericPassword,
+                    kSecAttrService as String: candidate,
+                    kSecAttrAccount as String: name
+                ]
+                let status = SecItemDelete(deleteQuery as CFDictionary)
+                guard status == errSecSuccess || status == errSecItemNotFound else {
+                    throw CaptureError.message("API 키 삭제 실패 (\(status))")
+                }
+            }
+            return
         }
-        guard status == errSecSuccess || (value.isEmpty && status == errSecItemNotFound) else { throw CaptureError.message("API 키 저장 실패 (\(status))") }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: primaryService,
+            kSecAttrAccount as String: name
+        ]
+        let bytes = Data(trimmed.utf8)
+        let update = SecItemUpdate(query as CFDictionary, [kSecValueData as String: bytes] as CFDictionary)
+        let status: OSStatus
+        if update == errSecItemNotFound {
+            var insert = query
+            insert[kSecValueData as String] = bytes
+            insert[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            status = SecItemAdd(insert as CFDictionary, nil)
+        } else {
+            status = update
+        }
+        guard status == errSecSuccess else { throw CaptureError.message("API 키 저장 실패 (\(status))") }
     }
 }
 

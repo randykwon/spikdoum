@@ -37,6 +37,12 @@ if [[ -z "$SIGN_IDENTITY" ]]; then
         SIGN_IDENTITY="-"
     fi
 fi
-codesign --force --deep --sign "$SIGN_IDENTITY" "$APP"
+# Sign embedded Mach-O binaries inside-out when bundled resources are freshly copied, then sign the app bundle.
+while IFS= read -r -d '' bin; do
+    if file "$bin" | grep -q 'Mach-O'; then
+        codesign --force --sign "$SIGN_IDENTITY" "$bin"
+    fi
+done < <(find "$APP/Contents/Resources" -type f \( -perm -111 -o -name '*.dylib' -o -name '*.so' \) -print0)
+codesign --force --sign "$SIGN_IDENTITY" "$APP"
 echo "Signed with: $SIGN_IDENTITY"
 open "$APP"

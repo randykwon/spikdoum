@@ -1,4 +1,6 @@
 import SwiftUI
+import AppKit
+import CoreAudio
 import FoundationModels
 import Translation
 import CoreGraphics
@@ -187,9 +189,11 @@ final class AppModel: ObservableObject {
     let parakeetSystem = ParakeetSpeechCapture()
     let appleSpeechAssets = AppleSpeechAssetManager()
     let pptSlideSync = PPTSlideSyncMonitor()
+    let presentationDictionary = PresentationDictionaryStore()
     let liveSTT = LiveSTTDisplayStore()
     let questionAudioRecorder = QuestionAudioClipRecorder()
     let learningCapturer = LearningWindowCapturer()
+    let slidePreviewCapturer = PresentationSlidePreviewCapturer()
     var learningAutoCaptureTask: Task<Void, Never>?
     @Published var sttTier = SpeedQualityTier.loadSTT() {
         didSet { sttTier.saveSTT() }
@@ -202,12 +206,20 @@ final class AppModel: ObservableObject {
         didSet { perspective.save() }
     }
     @Published var hideFromScreenShare = false
+    @Published var showSlidePreviewPanel = false
     @Published var presentationTimerRunning = false
     @Published var compressingCueCards = false
     @Published var recommendingPresentation = false
     @Published var presentationRecommendation: PresentationRecommendation? = nil
     @Published var presentationError: String?
     @Published var linkedPPTNotesPendingUpdate: String? = nil
+    @Published var cueLineSuggestions: [String: CueCardPhraseSuggestionResult] = [:]
+    @Published var loadingCueLineSuggestionKeys: Set<String> = []
+    @Published var cueLineSuggestionErrors: [String: String] = [:]
+    var cueLineSuggestionTokens: [String: UUID] = [:]
+    var pptAutoPushTask: Task<Void, Never>?
+    var lastSyncedPPTSlideNotes: [Int: String] = [:]
+    var lastPPTNotesPushAt: Date = .distantPast
     @Published var recordingQuestionNote = false
     @Published var recordingQuestionSeconds: Int = 0
     @Published var transcribingQuestionIDs: Set<UUID> = []
@@ -239,6 +251,7 @@ final class AppModel: ObservableObject {
         managedMic.setMuted(effectiveMute)
         parakeetMic.setMuted(effectiveMute)
         cloudCapture.setMuted(effectiveMute)
+        if effectiveMute { micLevelMonitor.level = 0 }
     }
     @Published var topHeaderCollapsed = UserDefaults.standard.bool(forKey: "topHeaderCollapsedV1") {
         didSet {
@@ -324,6 +337,7 @@ final class AppModel: ObservableObject {
         }
     }
     let audioLevelMonitor = AudioLevelMonitor()
+    let micLevelMonitor = AudioLevelMonitor()
     @Published var includeSystemAudio = UserDefaults.standard.bool(forKey: "includeSystemAudio") {
         didSet {
             UserDefaults.standard.set(includeSystemAudio, forKey: "includeSystemAudio")
@@ -398,6 +412,13 @@ final class AppModel: ObservableObject {
     var stableCloudTranscript: String?
     var persistenceTask: Task<Void, Never>?
     var hasUnsavedChanges = false
+    var suspendPersistenceAfterLoadFailure = false
+    private let hardwareMonitor = AudioHardwareMonitor()
+    private var deviceRefreshDebounceTask: Task<Void, Never>?
+    private var inputDeviceVerifyTask: Task<Void, Never>?
+    private var appActiveObserver: NSObjectProtocol?
+    private var terminateObserver: NSObjectProtocol?
+    private var didPerformTerminateCleanup = false
     @Published var selectedLiveBlockID: UUID?
     @Published var recentSeconds: Int = {
         if UserDefaults.standard.object(forKey: "recentActivitySeconds") != nil {
@@ -441,25 +462,60 @@ final class AppModel: ObservableObject {
     @Published var selectedInputUID = UserDefaults.standard.string(forKey: "inputDeviceUID") ?? "" {
         didSet {
             UserDefaults.standard.set(selectedInputUID, forKey: "inputDeviceUID")
-            if oldValue != selectedInputUID && listening && !systemAudioOnly {
-                scheduleLiveCaptureRestart(notice: "입력 마이크가 변경되어 듣기를 자동 재연결합니다.")
+            guard oldValue != selectedInputUID else { return }
+            updateActiveInputNameImmediately()
+            if (listening || starting || restartingForSettingsChange) && !systemAudioOnly {
+                scheduleLiveCaptureRestart(
+                    notice: "입력 마이크를 ‘\(activeInputName)’(으)로 즉시 전환합니다.",
+                    immediate: true
+                )
             }
         }
     }
+    var activeCaptureInputDeviceID: AudioDeviceID? = nil
     var liveCaptureRestartTask: Task<Void, Never>?
     var restartingForSettingsChange = false
+    var pendingLiveCaptureRestart = false
+    var pendingLiveCaptureRestartNotice: String? = nil
 
-    func scheduleLiveCaptureRestart(notice: String? = nil) {
-        guard listening, !starting, !restartingForSettingsChange else { return }
+    func updateActiveInputNameImmediately() {
+        let currentInputs = (try? AudioInputDevices.list()) ?? inputDevices
+        if inputDevices != currentInputs { inputDevices = currentInputs }
+        if let deviceID = try? AudioInputDevices.resolve(uid: selectedInputUID),
+           let matched = currentInputs.first(where: { $0.id == deviceID }) {
+            activeInputName = matched.name
+            deviceError = nil
+        } else if selectedInputUID.isEmpty {
+            activeInputName = "시스템 기본 입력"
+        }
+    }
+
+    func scheduleLiveCaptureRestart(notice: String? = nil, immediate: Bool = false) {
         if let notice { presetNotice = notice }
+        if starting || restartingForSettingsChange {
+            pendingLiveCaptureRestart = true
+            pendingLiveCaptureRestartNotice = notice
+            return
+        }
+        guard listening else { return }
         liveCaptureRestartTask?.cancel()
         liveCaptureRestartTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(250))
+            if !immediate {
+                try? await Task.sleep(for: .milliseconds(250))
+            }
             guard !Task.isCancelled, let self, self.listening, !self.starting else { return }
             self.restartingForSettingsChange = true
-            defer { self.restartingForSettingsChange = false }
             self.stop()
             await self.start()
+            self.restartingForSettingsChange = false
+            if self.pendingLiveCaptureRestart {
+                let queuedNotice = self.pendingLiveCaptureRestartNotice
+                self.pendingLiveCaptureRestart = false
+                self.pendingLiveCaptureRestartNotice = nil
+                if self.listening {
+                    self.scheduleLiveCaptureRestart(notice: queuedNotice, immediate: true)
+                }
+            }
         }
     }
 
@@ -993,13 +1049,55 @@ final class AppModel: ObservableObject {
         store = ConversationStore(file: folder.appendingPathComponent("conversations.json"))
         do {
             conversations = try store.load()
-        } catch { message = "기록을 읽지 못했습니다: \(error.localizedDescription)" }
+        } catch {
+            do {
+                if let backup = try store.backupCorruptedFile() {
+                    message = "기록 파일을 읽지 못해 원본을 \(backup.lastPathComponent)에 백업했습니다: \(error.localizedDescription)"
+                } else {
+                    message = "기록을 읽지 못했습니다: \(error.localizedDescription)"
+                }
+            } catch let backupError {
+                suspendPersistenceAfterLoadFailure = true
+                message = "기록을 읽지 못했고 백업에도 실패해 기존 파일 보호를 위해 자동 저장을 중지했습니다: \(backupError.localizedDescription)"
+            }
+        }
         refreshInputDevices()
         refreshModelStatus()
         selectedID = conversations.first { $0.archivedAt == nil }?.id
-        if selectedID == nil { newConversation() } else {
+        if selectedID == nil {
+            if suspendPersistenceAfterLoadFailure {
+                let item = Conversation()
+                conversations.insert(item, at: 0)
+                selectedID = item.id
+            } else {
+                newConversation()
+            }
+        } else {
             lastContext = current?.advice.last?.sourceSnapshot ?? (current?.advice.isEmpty == false ? current?.transcript ?? "" : "")
             scheduleTranslation()
+        }
+        terminateObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.prepareForTermination()
+            }
+        }
+        appActiveObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.refreshInputDevices()
+            }
+        }
+        hardwareMonitor.start { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.scheduleHardwareDeviceRefresh()
+            }
         }
         let initialLang = language
         pptSlideSync.onSlideChange = { [weak self] slideNumber in
@@ -1020,6 +1118,33 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private func scheduleHardwareDeviceRefresh() {
+        deviceRefreshDebounceTask?.cancel()
+        deviceRefreshDebounceTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(80))
+            guard !Task.isCancelled else { return }
+            self?.refreshInputDevices()
+        }
+    }
+
+    func prepareForTermination() {
+        guard !didPerformTerminateCleanup else { return }
+        didPerformTerminateCleanup = true
+        hardwareMonitor.stop()
+        deviceRefreshDebounceTask?.cancel()
+        inputDeviceVerifyTask?.cancel()
+        if let appActiveObserver {
+            NotificationCenter.default.removeObserver(appActiveObserver)
+            self.appActiveObserver = nil
+        }
+        stopLearningAutoCaptureLoop()
+        pptSlideSync.stop()
+        pausePresentationTimer()
+        stop()
+        saveSynchronously()
+        managedModels.shutdown()
+    }
+
     func refreshInputDevices() {
         refreshOutputDevices()
         let nextPerm = AudioPermissions.status
@@ -1030,23 +1155,71 @@ final class AppModel: ObservableObject {
             let nextInputs = try AudioInputDevices.list()
             if inputDevices != nextInputs { inputDevices = nextInputs }
             let deviceID = try? AudioInputDevices.resolve(uid: selectedInputUID)
+            let defaultDeviceID = try? AudioInputDevices.resolve(uid: "")
             let nextInputName = nextInputs.first { $0.id == deviceID }?.name ?? "연결된 입력 없음"
             if activeInputName != nextInputName { activeInputName = nextInputName }
             var nextDeviceError: String? = nil
             if !systemAudioOnly && !selectedInputUID.isEmpty && !nextInputs.contains(where: { $0.uid == selectedInputUID }) {
                 if listening {
                     missingInputDevicePolls += 1
-                    // Tolerate a single 3s poll miss during Bluetooth HFP/A2DP profile switches before stopping capture.
-                    if missingInputDevicePolls >= 2 {
-                        stop()
-                        nextDeviceError = "선택한 입력 디바이스의 연결이 끊겼습니다. 다른 장치를 선택해주세요."
+                    let action = AudioInputDevices.evaluateLiveDeviceChange(
+                        isListening: listening,
+                        systemAudioOnly: systemAudioOnly,
+                        selectedUID: selectedInputUID,
+                        availableDevices: nextInputs,
+                        resolvedDeviceID: deviceID,
+                        defaultDeviceID: defaultDeviceID,
+                        activeCaptureDeviceID: activeCaptureInputDeviceID,
+                        missingPolls: missingInputDevicePolls
+                    )
+                    switch action {
+                    case .fallbackToDefault(let fallbackName):
+                        missingInputDevicePolls = 0
+                        inputDeviceVerifyTask?.cancel()
+                        inputDeviceVerifyTask = nil
+                        selectedInputUID = ""
+                        presetNotice = "선택한 마이크 연결이 끊겨 기본 입력(\(fallbackName ?? activeInputName))으로 즉시 전환했습니다."
+                    case .none:
+                        if missingInputDevicePolls >= 2 && nextInputs.isEmpty {
+                            inputDeviceVerifyTask?.cancel()
+                            inputDeviceVerifyTask = nil
+                            stop()
+                            nextDeviceError = "선택한 입력 디바이스의 연결이 끊겼고 사용 가능한 마이크가 없습니다."
+                        } else if inputDeviceVerifyTask == nil {
+                            // Tolerate a brief transient drop during Bluetooth HFP/A2DP profile switches.
+                            inputDeviceVerifyTask = Task { [weak self] in
+                                try? await Task.sleep(for: .milliseconds(1200))
+                                guard !Task.isCancelled, let self else { return }
+                                self.inputDeviceVerifyTask = nil
+                                if self.listening { self.refreshInputDevices() }
+                            }
+                        }
+                    case .reconnect(_, let reason):
+                        scheduleLiveCaptureRestart(notice: reason, immediate: true)
                     }
                 } else {
                     missingInputDevicePolls = 0
+                    inputDeviceVerifyTask?.cancel()
+                    inputDeviceVerifyTask = nil
                     nextDeviceError = "이전에 선택한 마이크가 연결되어 있지 않습니다. 듣기를 시작하면 시스템 기본 입력으로 자동 전환됩니다."
                 }
             } else {
                 missingInputDevicePolls = 0
+                inputDeviceVerifyTask?.cancel()
+                inputDeviceVerifyTask = nil
+                let action = AudioInputDevices.evaluateLiveDeviceChange(
+                    isListening: listening,
+                    systemAudioOnly: systemAudioOnly,
+                    selectedUID: selectedInputUID,
+                    availableDevices: nextInputs,
+                    resolvedDeviceID: deviceID,
+                    defaultDeviceID: defaultDeviceID,
+                    activeCaptureDeviceID: activeCaptureInputDeviceID,
+                    missingPolls: 0
+                )
+                if case .reconnect(_, let reason) = action {
+                    scheduleLiveCaptureRestart(notice: reason, immediate: true)
+                }
             }
             if deviceError != nextDeviceError { deviceError = nextDeviceError }
         } catch {
@@ -1206,9 +1379,9 @@ final class AppModel: ObservableObject {
         conversations[index].transcript = text
         if conversations[index].presentation != nil {
             syncPresentationChecklist(with: text, at: index)
-            if perspective == .presentation {
-                detectAndAutoCapturePresentationQuestion(at: index)
-            }
+        }
+        if autoCaptureQuestions {
+            detectAndAutoCaptureQuestion(at: index)
         }
         if followLive, let selectedLiveBlockID, !(conversations[index].transcriptSpans ?? []).contains(where: { $0.id == selectedLiveBlockID }) { self.selectedLiveBlockID = nil }
         if conversations[index].title == "새 대화", text.count > 5 { conversations[index].title = String(text.prefix(24)) }
@@ -1226,6 +1399,7 @@ final class AppModel: ObservableObject {
     }
 
     func scheduleSave() {
+        guard !suspendPersistenceAfterLoadFailure else { return }
         hasUnsavedChanges = true
         persistenceTask?.cancel()
         persistenceTask = Task { [weak self] in
@@ -1235,6 +1409,7 @@ final class AppModel: ObservableObject {
         }
     }
     func save() {
+        guard !suspendPersistenceAfterLoadFailure else { return }
         persistenceTask?.cancel()
         persistenceTask = nil
         hasUnsavedChanges = false
@@ -1244,6 +1419,7 @@ final class AppModel: ObservableObject {
         }
     }
     func saveSynchronously() {
+        guard !suspendPersistenceAfterLoadFailure else { return }
         persistenceTask?.cancel()
         persistenceTask = nil
         do {

@@ -117,6 +117,8 @@ final class ParakeetSpeechCapture {
     private var onError: ((String) -> Void)?
     private var onLatency: ((Int) -> Void)?
     private var routeObserver: NSObjectProtocol?
+    private var watchdogTask: Task<Void, Never>?
+    private let tapHealth = MicTapHealthTracker()
     private var audioStartedAt = Date.distantPast
     private weak var modelManager: ParakeetModelManager?
 
@@ -164,9 +166,14 @@ final class ParakeetSpeechCapture {
         let engine = configured.engine
         let input = engine.inputNode
         let format = configured.format
+        let expectedDeviceID = configured.deviceID
+        let explicitDeviceSelected = !inputDeviceUID.isEmpty
         let bufferer = bufferer
         let muteFlag = muteFlag
+        let tapHealth = tapHealth
+        tapHealth.reset()
         input.installTap(onBus: 0, bufferSize: 512, format: format) { buffer, _ in
+            tapHealth.recordBuffer()
             guard !muteFlag.isMuted else { return }
             bufferer.append(buffer)
             onAudioBuffer?(buffer)
@@ -174,14 +181,43 @@ final class ParakeetSpeechCapture {
         self.engine = engine
         do { engine.prepare(); try engine.start() } catch { stop(); throw error }
         audioStartedAt = Date()
+        tapHealth.reset(at: audioStartedAt)
         routeObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.active, self.generation == token, self.engine === engine else { return }
-                try? await Task.sleep(for: .milliseconds(250))
+                try? await Task.sleep(for: .milliseconds(350))
                 guard self.active, self.generation == token, self.engine === engine else { return }
-                if engine.isRunning && Date().timeIntervalSince(self.audioStartedAt) < 1.5 { return }
-                if engine.isRunning { return }
-                self.onError?("[AUDIO_ROUTE_CHANGED] Parakeet 마이크 입력 형식이 변경되었습니다.")
+                let snapshot = AudioInputDevices.routeSnapshot(
+                    engine: engine,
+                    expectedFormat: format,
+                    expectedDeviceID: expectedDeviceID,
+                    explicitDeviceSelected: explicitDeviceSelected,
+                    lastBufferAt: self.tapHealth.lastBufferDate(),
+                    isMuted: self.muteFlag.isMuted,
+                    startedAt: self.audioStartedAt
+                )
+                guard AudioInputDevices.needsRouteReconnect(snapshot, maxStallSeconds: 1.2) else { return }
+                self.onError?("[AUDIO_ROUTE_CHANGED] Parakeet 마이크 입력 경로/형식이 변경되어 재연결합니다.")
+            }
+        }
+        watchdogTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled, let self, self.active, self.generation == token, self.engine === engine else { return }
+                let now = Date()
+                let snapshot = AudioInputDevices.routeSnapshot(
+                    engine: engine,
+                    expectedFormat: format,
+                    expectedDeviceID: expectedDeviceID,
+                    explicitDeviceSelected: explicitDeviceSelected,
+                    lastBufferAt: self.tapHealth.lastBufferDate(),
+                    isMuted: self.muteFlag.isMuted,
+                    startedAt: self.audioStartedAt
+                )
+                if AudioInputDevices.needsRouteReconnect(snapshot, now: now, maxStallSeconds: 3.5) {
+                    self.onError?("[AUDIO_ROUTE_CHANGED] Parakeet 마이크 입력이 중단되어 자동 재연결합니다.")
+                    return
+                }
             }
         }
     }
@@ -295,6 +331,7 @@ final class ParakeetSpeechCapture {
     }
 
     private func stopMicrophone() {
+        watchdogTask?.cancel(); watchdogTask = nil
         if let routeObserver { NotificationCenter.default.removeObserver(routeObserver); self.routeObserver = nil }
         if let engine { engine.stop(); engine.inputNode.removeTap(onBus: 0); self.engine = nil }
     }

@@ -63,14 +63,17 @@ struct CaptureOptionsView: View {
                 }
                 HStack {
                     Picker("입력 디바이스", selection: $model.selectedInputUID) {
-                        Text("시스템 기본 입력").tag("")
+                        Text("시스템 기본 입력 (macOS 변경 즉시 적용)").tag("")
                         ForEach(model.inputDevices) { device in Text(device.name).tag(device.uid) }
                         if !model.selectedInputUID.isEmpty && !model.inputDevices.contains(where: { $0.uid == model.selectedInputUID }) {
                             Text("연결되지 않은 장치").tag(model.selectedInputUID)
                         }
-                    }.disabled(model.starting)
+                    }
                     Button { model.refreshInputDevices() } label: { Image(systemName: "arrow.clockwise") }.help("입력 장치 새로고침")
-                    Text("이 앱에서 사용할 마이크를 선택하세요. 듣기 중 변경 시 자동 재연결됩니다.").font(.caption).foregroundStyle(.secondary)
+                    if !model.systemAudioOnly {
+                        SystemAudioLevelBar(monitor: model.micLevelMonitor)
+                    }
+                    Text("변경 즉시 적용 · ‘시스템 기본 입력’ 선택 시 macOS 입력 변경도 즉시 반영").font(.caption).foregroundStyle(.secondary)
                 }
                 HStack {
                     Picker("출력 디바이스", selection: Binding(get: { model.selectedOutputUID }, set: model.chooseOutputDevice)) {

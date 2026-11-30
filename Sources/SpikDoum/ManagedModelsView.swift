@@ -38,10 +38,18 @@ struct ManagedModelsView: View {
                     Text("설치됨 \(manager.installed.count)개").font(.caption).foregroundStyle(.secondary)
                     Button { importCustomModel(role: .stt) } label: { Label("로컬 STT (.bin)", systemImage: "plus") }
                         .controlSize(.small)
+                        .disabled(manager.importingCustomModel)
                         .help("직접 내려받은 Whisper GGML .bin 모델 파일 추가")
                     Button { importCustomModel(role: .translation) } label: { Label("로컬 GGUF (.gguf)", systemImage: "plus") }
                         .controlSize(.small)
+                        .disabled(manager.importingCustomModel)
                         .help("직접 내려받은 llama.cpp .gguf 모델 파일 추가 (번역 및 코치·요약 LLM 겸용)")
+                }
+                if manager.importingCustomModel {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("로컬 모델 파일을 백그라운드에서 복사하는 중…").font(.caption).foregroundStyle(.secondary)
+                    }
                 }
             }
             ScrollView {
@@ -84,14 +92,16 @@ struct ManagedModelsView: View {
             panel.allowedContentTypes = [type]
         }
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            let added = try manager.importCustomModel(from: url, role: role)
-            manager.lastError = nil
-            if !model.starting {
-                apply(added)
+        Task {
+            do {
+                let added = try await manager.importCustomModelAsync(from: url, role: role)
+                manager.lastError = nil
+                if !model.starting {
+                    apply(added)
+                }
+            } catch {
+                manager.lastError = error.localizedDescription
             }
-        } catch {
-            manager.lastError = error.localizedDescription
         }
     }
 

@@ -1,4 +1,5 @@
 import Foundation
+import FoundationModels
 
 extension AppModel {
     var activePresentation: PresentationSession {
@@ -17,6 +18,7 @@ extension AppModel {
         if perspective == .presentation && next != .presentation {
             pausePresentationTimer()
             pptSlideSync.stop()
+            slidePreviewCapturer.stopLivePreview()
         }
         if perspective == .learning && next != .learning {
             stopLearningAutoCaptureLoop()
@@ -44,6 +46,9 @@ extension AppModel {
             if pptSlideSync.autoImportNotes && !pptSlideSync.isEnabled {
                 pptSlideSync.setEnabled(true)
             }
+            if showSlidePreviewPanel {
+                startPresentationSlidePreview()
+            }
             if changed && !listening {
                 presetNotice = "프레젠테이션 모드 · 내 마이크 기준 (열려 있는 PowerPoint 메모 자동 연동)"
             }
@@ -53,7 +58,7 @@ extension AppModel {
             panelLayout.setVisible(.summary, true)
             panelLayout.setVisible(.coach, true)
             if changed && !listening {
-                presetNotice = "미팅 모드 · 마이크 + Mac 소리 양방향 · 요약·코치 최적화"
+                presetNotice = "미팅 모드 · 마이크 + Mac 소리 양방향 · 질문 자동 감지 및 요약·코치 최적화"
             }
         case .learning:
             if simpleFastMode { simpleFastMode = false }
@@ -151,6 +156,7 @@ extension AppModel {
 
     func startPresentation() {
         startPresentationTimer()
+        setSlidePreviewPanelVisible(true)
         if !listening && !starting {
             Task { [weak self] in await self?.start() }
         }
@@ -161,6 +167,30 @@ extension AppModel {
         if listening {
             pauseListening()
         }
+    }
+
+    func setSlidePreviewPanelVisible(_ visible: Bool) {
+        if showSlidePreviewPanel != visible {
+            showSlidePreviewPanel = visible
+        }
+        if visible {
+            startPresentationSlidePreview()
+        } else {
+            slidePreviewCapturer.stopLivePreview()
+        }
+    }
+
+    func startPresentationSlidePreview() {
+        syncSlidePreviewDeckHints()
+        slidePreviewCapturer.startLivePreview()
+    }
+
+    func syncSlidePreviewDeckHints() {
+        slidePreviewCapturer.updateDeckHints(
+            connectedApp: pptSlideSync.connectedApp,
+            presentationName: pptSlideSync.presentationName,
+            linkedDeckName: activePresentation.linkedDeckName
+        )
     }
 
     func togglePresentationQAMode() {
@@ -378,6 +408,7 @@ extension AppModel {
                 session.linkedDeckSyncedAt = Date()
             }
             linkedPPTNotesPendingUpdate = nil
+            lastSyncedPPTSlideNotes = PresentationNotesParser.speakerNotesBySlide(from: markdown)
             if let index = conversations.firstIndex(where: { $0.id == selectedID }),
                conversations[index].title == "새 대화" {
                 let filename = url.deletingPathExtension().lastPathComponent
@@ -421,7 +452,9 @@ extension AppModel {
         guard perspective == .presentation,
               pptSlideSync.autoImportNotes,
               current?.archivedAt == nil,
-              !pptSlideSync.isImportingNotes else { return }
+              !pptSlideSync.isImportingNotes,
+              !pptSlideSync.isExportingNotes,
+              Date().timeIntervalSince(lastPPTNotesPushAt) > 3.0 else { return }
 
         let session = activePresentation
         let sameDeck = (session.linkedDeckName == snapshot.presentationName && !snapshot.presentationName.isEmpty)
@@ -495,6 +528,7 @@ extension AppModel {
                 pres.linkedDeckSyncedAt = Date()
             }
             linkedPPTNotesPendingUpdate = nil
+            lastSyncedPPTSlideNotes = PresentationNotesParser.speakerNotesBySlide(from: markdown)
 
             if let index = conversations.firstIndex(where: { $0.id == selectedID }),
                conversations[index].title == "새 대화" {
@@ -521,20 +555,302 @@ extension AppModel {
         }
     }
 
+    // MARK: - Cue Card Quick Edit & PowerPoint Speaker Notes Write-Back
+
+    /// Updates a single cue card's notes inside `notesMarkdown` and optionally pushes it to PowerPoint/Keynote.
+    func saveQuickEditedCueCard(at cardIndex: Int, editedBody: String, pushToPPT: Bool) {
+        let updatedMarkdown = PresentationNotesParser.replacingCardBody(
+            in: activePresentation.notesMarkdown,
+            at: cardIndex,
+            with: editedBody
+        )
+        mutatePresentation(saveImmediately: true) { session in
+            session.notesMarkdown = updatedMarkdown
+        }
+        linkedPPTNotesPendingUpdate = nil
+        if pushToPPT {
+            Task { [weak self] in
+                await self?.pushCueCardsToPPTNotes(slideIndex: cardIndex, automatic: false)
+            }
+        } else if pptSlideSync.autoPushNotesToPPT {
+            scheduleAutoPushNotesToPPT(slideIndex: cardIndex, delaySeconds: 0.4)
+        }
+    }
+
+    /// Saves structured per-line quick edits for a single cue card and optionally pushes to PowerPoint/Keynote.
+    func saveQuickEditedCueCardLines(
+        at cardIndex: Int,
+        lines: [CueCardEditableLine],
+        pushToPPT: Bool,
+        notice: String? = nil
+    ) {
+        let updatedMarkdown = PresentationNotesParser.replacingCardLines(
+            in: activePresentation.notesMarkdown,
+            at: cardIndex,
+            with: lines
+        )
+        mutatePresentation(saveImmediately: true) { session in
+            session.notesMarkdown = updatedMarkdown
+        }
+        linkedPPTNotesPendingUpdate = nil
+        if let notice {
+            presetNotice = notice
+        }
+        if pushToPPT {
+            Task { [weak self] in
+                await self?.pushCueCardsToPPTNotes(slideIndex: cardIndex, automatic: false)
+            }
+        } else if pptSlideSync.autoPushNotesToPPT {
+            scheduleAutoPushNotesToPPT(slideIndex: cardIndex, delaySeconds: 0.4)
+        }
+    }
+
+    /// Replaces a single spoken line (`bodyLineIndex`) inside a cue card (e.g. applying an AI phrase recommendation)
+    /// while keeping all other lines, stage tips, headings, and slide previews intact.
+    func replaceSingleCueCardBodyLine(
+        at cardIndex: Int,
+        bodyLineIndex: Int,
+        with newText: String,
+        pushToPPT: Bool = false
+    ) {
+        let updatedMarkdown = PresentationNotesParser.replacingBodyLine(
+            in: activePresentation.notesMarkdown,
+            cardIndex: cardIndex,
+            bodyLineIndex: bodyLineIndex,
+            with: newText
+        )
+        mutatePresentation(saveImmediately: true) { session in
+            session.notesMarkdown = updatedMarkdown
+        }
+        linkedPPTNotesPendingUpdate = nil
+        presetNotice = "슬라이드 #\(cardIndex + 1) 추천 문구를 큐카드에 반영했습니다."
+        if pushToPPT {
+            Task { [weak self] in
+                await self?.pushCueCardsToPPTNotes(slideIndex: cardIndex, automatic: false)
+            }
+        } else if pptSlideSync.autoPushNotesToPPT {
+            scheduleAutoPushNotesToPPT(slideIndex: cardIndex, delaySeconds: 0.4)
+        }
+    }
+
+    func dismissCueLineSuggestions(for targetKey: String? = nil) {
+        if let targetKey {
+            cueLineSuggestionTokens.removeValue(forKey: targetKey)
+            cueLineSuggestions.removeValue(forKey: targetKey)
+            cueLineSuggestionErrors.removeValue(forKey: targetKey)
+            loadingCueLineSuggestionKeys.remove(targetKey)
+        } else {
+            cueLineSuggestionTokens.removeAll()
+            cueLineSuggestions.removeAll()
+            cueLineSuggestionErrors.removeAll()
+            loadingCueLineSuggestionKeys.removeAll()
+        }
+    }
+
+    /// Called when the user edits `notesMarkdown` in the full notes editor; debounces auto-push if enabled.
+    func updatePresentationNotesMarkdown(_ newMarkdown: String) {
+        let previous = activePresentation.notesMarkdown
+        guard previous != newMarkdown else { return }
+        if lastSyncedPPTSlideNotes.isEmpty && !previous.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            lastSyncedPPTSlideNotes = PresentationNotesParser.speakerNotesBySlide(from: previous)
+        }
+        mutatePresentation { session in
+            session.notesMarkdown = newMarkdown
+        }
+        if pptSlideSync.autoPushNotesToPPT {
+            scheduleAutoPushNotesToPPT(slideIndex: nil, delaySeconds: 1.4)
+        }
+    }
+
+    func scheduleAutoPushNotesToPPT(slideIndex: Int? = nil, delaySeconds: Double = 1.4) {
+        guard pptSlideSync.autoPushNotesToPPT, current?.archivedAt == nil, let targetID = selectedID else { return }
+        pptAutoPushTask?.cancel()
+        pptAutoPushTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(Int(delaySeconds * 1000)))
+            guard !Task.isCancelled, let self,
+                  self.selectedID == targetID,
+                  self.pptSlideSync.autoPushNotesToPPT else { return }
+            await self.pushCueCardsToPPTNotes(slideIndex: slideIndex, automatic: true)
+        }
+    }
+
+    /// Pushes edited cue card notes back into the active PowerPoint or Keynote presentation's speaker notes.
+    /// - Parameters:
+    ///   - slideIndex: Zero-based card index to push a single slide, or `nil` to push changed/all slides.
+    ///   - automatic: When `true`, skips silently if no matching deck is open or nothing changed.
+    func pushCueCardsToPPTNotes(slideIndex: Int? = nil, automatic: Bool = false) async {
+        guard current?.archivedAt == nil,
+              !pptSlideSync.isExportingNotes,
+              !pptSlideSync.isImportingNotes else { return }
+
+        let session = activePresentation
+        let cards = PresentationNotesParser.parse(session.notesMarkdown)
+        guard !cards.isEmpty else {
+            if !automatic { presentationError = "반영할 발표 큐카드 메모가 없습니다." }
+            return
+        }
+
+        let currentBySlide = PresentationNotesParser.speakerNotesBySlide(from: session.notesMarkdown)
+        let updates: [PPTSlideSyncMonitor.SlideNoteUpdate]
+        if let slideIndex, cards.indices.contains(slideIndex) {
+            let slideNum = slideIndex + 1
+            updates = [PPTSlideSyncMonitor.SlideNoteUpdate(
+                slideNumber: slideNum,
+                noteText: currentBySlide[slideNum] ?? ""
+            )]
+        } else {
+            let changedSlides = lastSyncedPPTSlideNotes.isEmpty
+                ? cards.map { $0.index + 1 }
+                : PresentationNotesParser.changedSlideNumbers(
+                    currentMarkdown: session.notesMarkdown,
+                    baselineNotesBySlide: lastSyncedPPTSlideNotes
+                )
+            if automatic && changedSlides.isEmpty { return }
+            let targetSlides = changedSlides.isEmpty ? cards.map { $0.index + 1 } : changedSlides
+            updates = targetSlides.map { slideNum in
+                PPTSlideSyncMonitor.SlideNoteUpdate(
+                    slideNumber: slideNum,
+                    noteText: currentBySlide[slideNum] ?? ""
+                )
+            }
+        }
+
+        guard let snapshot = await pptSlideSync.fetchCurrentSnapshot() else {
+            if !automatic {
+                presentationError = "열려 있는 Microsoft PowerPoint(또는 Keynote) 발표 자료를 찾지 못했습니다."
+            }
+            return
+        }
+
+        // Safety guard for automatic push: never silently overwrite a different PowerPoint deck.
+        if automatic,
+           let linkedName = session.linkedDeckName,
+           !linkedName.isEmpty,
+           !snapshot.presentationName.isEmpty,
+           linkedName != snapshot.presentationName {
+            return
+        }
+
+        pptSlideSync.isExportingNotes = true
+        if !automatic { presentationError = nil }
+        defer { pptSlideSync.isExportingNotes = false }
+
+        let outcome = await PPTSlideSyncMonitor.writePresentationNotes(updates, preferredSnapshot: snapshot)
+        switch outcome {
+        case .success(let result):
+            let now = Date()
+            lastPPTNotesPushAt = now
+            lastSyncedPPTSlideNotes = currentBySlide
+            let pushedHash = Self.stablePresentationNotesHash(session.notesMarkdown)
+            let deckName = result.presentationName.isEmpty ? snapshot.presentationName : result.presentationName
+            mutatePresentation(saveImmediately: true) { pres in
+                if !deckName.isEmpty { pres.linkedDeckName = deckName }
+                if !snapshot.presentationPath.isEmpty { pres.linkedDeckPath = snapshot.presentationPath }
+                pres.linkedDeckNotesHash = pushedHash
+                pres.linkedDeckSyncedAt = now
+            }
+            linkedPPTNotesPendingUpdate = nil
+            pptSlideSync.lastNotesPushAt = now
+            let slideLabel: String
+            if let slideIndex {
+                slideLabel = "슬라이드 #\(slideIndex + 1)"
+            } else if updates.count == 1, let only = updates.first {
+                slideLabel = "슬라이드 #\(only.slideNumber)"
+            } else {
+                slideLabel = "\(result.updatedCount)개 슬라이드"
+            }
+            let prefix = automatic ? "자동 반영됨" : "반영 완료"
+            pptSlideSync.lastNotesPushSummary = "\(result.appName) \(slideLabel) \(prefix)"
+            if !automatic {
+                let deckPart = deckName.isEmpty ? result.appName : "\(result.appName) ‘\(deckName)’"
+                presetNotice = "\(deckPart) \(slideLabel) 발표자 노트에 반영했습니다. (PowerPoint에서 ⌘S로 파일 저장)"
+            }
+        case .failure(let error):
+            if !automatic {
+                presentationError = error.localizedDescription
+            }
+        }
+    }
+
     func syncPresentationChecklist(with transcript: String, at index: Int) {
         guard conversations.indices.contains(index),
-              var pres = conversations[index].presentation,
-              !pres.checklist.isEmpty else { return }
-        let result = PresentationChecklistMatcher.apply(transcript: transcript, to: pres.checklist)
-        if result.changed {
-            pres.checklist = result.items
-            conversations[index].presentation = pres
+              var pres = conversations[index].presentation else { return }
+        if !pres.checklist.isEmpty {
+            let result = PresentationChecklistMatcher.apply(transcript: transcript, to: pres.checklist)
+            if result.changed {
+                pres.checklist = result.items
+                conversations[index].presentation = pres
+            }
         }
+        syncPresentationCueCardCoverage(at: index)
+    }
+
+    /// Evaluates the presenter's speech (plus live translations of presenter speech)
+    /// against all presentation cue cards and persists newly mentioned cue points.
+    func syncPresentationCueCardCoverage(at index: Int) {
+        guard conversations.indices.contains(index),
+              var pres = conversations[index].presentation else { return }
+        let cards = PresentationNotesParser.parse(pres.notesMarkdown)
+        guard !cards.isEmpty else { return }
+
+        let convo = conversations[index]
+        let corpusText = CueCardSpeechTracker.presenterSpokenCorpus(
+            transcript: convo.transcript,
+            spans: convo.transcriptSpans,
+            translations: convo.translations,
+            liveInterim: nil
+        )
+        let prepared = CueCardSpeechTracker.prepareCorpus(corpusText)
+        let newlyMatched = CueCardSpeechTracker.detectNewlyMentionedCueKeys(
+            cards: cards,
+            corpus: prepared,
+            existingAutoMentioned: pres.resolvedAutoMentionedCues,
+            manualOverrides: pres.resolvedSpokenCueOverrides
+        )
+        guard !newlyMatched.isEmpty else { return }
+        var merged = pres.resolvedAutoMentionedCues
+        for (key, matchedAt) in newlyMatched {
+            merged[key] = matchedAt
+        }
+        pres.autoMentionedCues = merged
+        conversations[index].presentation = pres
+    }
+
+    func toggleCueCardPointMentioned(cueKey: String, currentlyMentioned: Bool) {
+        mutatePresentation(saveImmediately: true) { session in
+            var overrides = session.resolvedSpokenCueOverrides
+            overrides[cueKey] = !currentlyMentioned
+            session.spokenCueOverrides = overrides
+        }
+    }
+
+    /// Toggles the mentioned state for an entire presentation cue card (card-unit tracking).
+    func toggleCueCardMentioned(cardID: String, currentlyMentioned: Bool) {
+        let cardKey = CueCardSpeechTracker.cardCueKey(cardID: cardID)
+        mutatePresentation(saveImmediately: true) { session in
+            var overrides = session.resolvedSpokenCueOverrides
+            overrides[cardKey] = !currentlyMentioned
+            session.spokenCueOverrides = overrides
+            if currentlyMentioned {
+                var auto = session.resolvedAutoMentionedCues
+                auto.removeValue(forKey: cardKey)
+                session.autoMentionedCues = auto.isEmpty ? nil : auto
+            }
+        }
+    }
+
+    func resetCueCardCoverage() {
+        mutatePresentation(saveImmediately: true) { session in
+            session.autoMentionedCues = nil
+            session.spokenCueOverrides = nil
+        }
+        presetNotice = "큐카드 언급 표시를 초기화했습니다."
     }
 
     // MARK: - Presentation Question Post-it Notes (Per-Question Audio + Text Memo)
 
     private func currentSlideContext() -> (number: Int?, title: String?) {
+        guard perspective == .presentation else { return (nil, nil) }
         let cards = PresentationNotesParser.parse(activePresentation.notesMarkdown)
         if let pptSlide = pptSlideSync.currentSlideNumber {
             let idx = pptSlide - 1
@@ -546,13 +862,61 @@ extension AppModel {
         return (idx + 1, cards[idx].title)
     }
 
+    private func resolvedQuestionSourceLabel(for sourceTag: String?, fallback: String? = nil) -> String {
+        switch perspective {
+        case .presentation:
+            if sourceTag == "Mac 재생음" { return "Meet 청중" }
+            if sourceTag == "마이크" { return "발표 질문" }
+            return fallback ?? "질문 감지"
+        case .meeting:
+            if sourceTag == "Mac 재생음" { return "미팅 상대" }
+            if sourceTag == "마이크" { return "회의 질문" }
+            return fallback ?? "미팅 질문"
+        case .learning:
+            if sourceTag == "Mac 재생음" { return "강의 질문" }
+            if sourceTag == "마이크" { return "학습 질문" }
+            return fallback ?? "교육 질문"
+        case .standard:
+            if sourceTag == "Mac 재생음" { return "상대 질문" }
+            if sourceTag == "마이크" { return "대화 질문" }
+            return fallback ?? "질문 감지"
+        }
+    }
+
+    private func resolvedQuestionColor(for sourceTag: String?) -> PostItColor {
+        if sourceTag == "Mac 재생음" { return .sky }
+        switch perspective {
+        case .presentation: return .yellow
+        case .meeting: return .lavender
+        case .learning: return .mint
+        case .standard: return .yellow
+        }
+    }
+
     func startQuestionNoteRecording() {
         guard !recordingQuestionNote, current?.archivedAt == nil else { return }
         ensurePresentationSession()
+        if !listening {
+            Task { [weak self] in
+                guard let self, !self.recordingQuestionNote, self.current?.archivedAt == nil else { return }
+                do {
+                    try await AudioPermissions.microphone()
+                    self.beginQuestionNoteRecording(useStandaloneMic: !self.listening)
+                } catch {
+                    self.presentationError = "질문 녹음을 시작하지 못했습니다: \(error.localizedDescription)"
+                }
+            }
+            return
+        }
+        beginQuestionNoteRecording(useStandaloneMic: false)
+    }
+
+    private func beginQuestionNoteRecording(useStandaloneMic: Bool) {
         do {
             try questionAudioRecorder.startManualRecording(
                 preRollSeconds: 2.0,
-                useStandaloneMic: !listening
+                useStandaloneMic: useStandaloneMic,
+                inputDeviceUID: selectedInputUID
             )
             recordingQuestionNote = true
             recordingQuestionSeconds = 0
@@ -629,9 +993,9 @@ extension AppModel {
         let slide = currentSlideContext()
         let detectedSource: String = {
             if let last = newSpans.last, let tag = TranslationPolicy.sourceTag(of: last.text) {
-                return tag == "Mac 재생음" ? "Meet 청중" : "마이크"
+                return resolvedQuestionSourceLabel(for: tag)
             }
-            return listening && (includeSystemAudio || systemAudioOnly) ? "청중/마이크" : "마이크 녹음"
+            return listening && (includeSystemAudio || systemAudioOnly) ? resolvedQuestionSourceLabel(for: "Mac 재생음") : "마이크 녹음"
         }()
 
         let note = PresentationQuestionNote(
@@ -699,12 +1063,8 @@ extension AppModel {
 
         let startDate = targetSpans.first?.date
         let endDate = targetSpans.last?.date ?? now
-        let sourceLabel: String = {
-            if let last = targetSpans.last, let tag = TranslationPolicy.sourceTag(of: last.text) {
-                return tag == "Mac 재생음" ? "Meet 청중" : "마이크"
-            }
-            return "청중 질문"
-        }()
+        let detectedTag = targetSpans.last.flatMap { TranslationPolicy.sourceTag(of: $0.text) }
+        let sourceLabel = resolvedQuestionSourceLabel(for: detectedTag, fallback: perspective == .presentation ? "청중 질문" : "대화 질문")
 
         let clip = questionAudioRecorder.exportRecentClip(
             conversationID: conversationID,
@@ -824,23 +1184,41 @@ extension AppModel {
         }
     }
 
-    /// Automatically creates/updates a Question Post-it (with its audio slice) when a live audience question
-    /// is spoken in Presentation Mode (e.g., Google Meet `[Mac 재생음]` or Q&A interrogative utterance).
+    /// Backwards-compatible entry point forwarding to universal `detectAndAutoCaptureQuestion(at:)`.
     func detectAndAutoCapturePresentationQuestion(at index: Int) {
+        detectAndAutoCaptureQuestion(at: index)
+    }
+
+    /// Automatically creates/updates a Question Record (with its audio slice & translation) whenever a question
+    /// is spoken in ANY perspective (Presentation, Meeting, Standard, or Online Learning).
+    func detectAndAutoCaptureQuestion(at index: Int) {
         guard autoCaptureQuestions,
               !recordingQuestionNote,
               conversations.indices.contains(index),
-              let pres = conversations[index].presentation,
+              conversations[index].archivedAt == nil,
               let latestSpan = conversations[index].transcriptSpans?.last else { return }
 
+        let inQAMode = conversations[index].presentation?.inQAMode ?? false
         let sourceTag = TranslationPolicy.sourceTag(of: latestSpan.text)
-        let cleanText = TranslationPolicy.displayText(strippingSourceTag: latestSpan.text)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard QuestionAudioClipRecorder.isLikelyQuestion(latestSpan.text, sourceTag: sourceTag, inQAMode: pres.inQAMode) else {
+        guard QuestionAudioClipRecorder.isLikelyQuestion(
+            latestSpan.text,
+            sourceTag: sourceTag,
+            inQAMode: inQAMode,
+            perspective: perspective
+        ) else {
             return
         }
 
-        let existingNotes = pres.resolvedQuestionNotes
+        let cleanText = QuestionAudioClipRecorder.extractFocusedQuestionText(latestSpan.text)
+        guard !cleanText.isEmpty else { return }
+
+        // Lazily attach a PresentationSession container on non-presentation conversations to store Question Notes uniformly.
+        if conversations[index].presentation == nil {
+            conversations[index].presentation = PresentationSession()
+        }
+        let existingNotes = conversations[index].presentation?.resolvedQuestionNotes ?? []
+        let sourceLabel = resolvedQuestionSourceLabel(for: sourceTag)
+
         // If we already auto-captured this exact span (e.g. STT revised it slightly), update its text in place.
         if let existingIdx = existingNotes.firstIndex(where: { $0.sourceSpanID == latestSpan.id }) {
             if existingNotes[existingIdx].questionText != cleanText {
@@ -851,10 +1229,10 @@ extension AppModel {
             return
         }
 
-        // Coalesce consecutive auto-captured audience spans within 8 seconds into the same Post-it instead of spamming.
+        // Coalesce consecutive auto-captured spans from the same source within 8 seconds into one Question Record.
         if let recentIdx = existingNotes.firstIndex(where: {
             $0.autoCaptured && abs(latestSpan.date.timeIntervalSince($0.createdAt)) <= 8.0
-                && ($0.sourceLabel == (sourceTag == "Mac 재생음" ? "Meet 청중" : "질문 감지"))
+                && $0.sourceLabel == sourceLabel
         }) {
             var updated = existingNotes
             if !updated[recentIdx].questionText.contains(cleanText) {
@@ -882,7 +1260,15 @@ extension AppModel {
             return
         }
 
-        let sourceLabel = sourceTag == "Mac 재생음" ? "Meet 청중" : "질문 감지"
+        // Avoid duplicate capture if an identical question text was recorded within the last 30 seconds.
+        let normCandidate = cleanText.lowercased()
+        if existingNotes.prefix(5).contains(where: {
+            abs(latestSpan.date.timeIntervalSince($0.createdAt)) <= 30.0
+                && $0.questionText.lowercased() == normCandidate
+        }) {
+            return
+        }
+
         let clip = questionAudioRecorder.exportRecentClip(
             conversationID: conversations[index].id,
             recordingsRoot: recordingsRoot,
@@ -898,7 +1284,7 @@ extension AppModel {
             slideTitle: slide.title,
             sourceLabel: sourceLabel,
             questionText: cleanText,
-            color: sourceTag == "Mac 재생음" ? .sky : .yellow,
+            color: resolvedQuestionColor(for: sourceTag),
             autoCaptured: true,
             audioClip: clip,
             sourceSpanID: latestSpan.id
@@ -1112,13 +1498,13 @@ extension AppModel {
     func exportQuestionNotesMarkdown() -> String {
         let notes = activePresentation.resolvedQuestionNotes.sorted { $0.createdAt < $1.createdAt }
         guard !notes.isEmpty else { return "" }
-        let title = current?.title ?? "발표"
-        var lines: [String] = ["# \(title) — 발표 질문기록 (\(notes.count)건)", ""]
+        let title = current?.title ?? (perspective == .presentation ? "발표" : "대화")
+        var lines: [String] = ["# \(title) — 질문기록 (\(notes.count)건)", ""]
         for (idx, note) in notes.enumerated() {
-            let slidePart = note.slideNumber.map { "슬라이드 #\($0)" } ?? "슬라이드 미지정"
+            let contextPart = note.slideNumber.map { "슬라이드 #\($0)" } ?? note.sourceLabel
             let timePart = note.createdAt.formatted(.dateTime.hour().minute().second())
             let statusPart = note.isResolved ? "✅ 답변 완료" : "🟡 미답변"
-            lines.append("## Q\(idx + 1). [\(slidePart) · \(timePart) · \(statusPart)]")
+            lines.append("## Q\(idx + 1). [\(contextPart) · \(timePart) · \(statusPart)]")
             lines.append("- STT 원문: \(note.questionText.isEmpty ? "(음성 녹음)" : note.questionText)")
             if let trans = note.translatedText, !trans.isEmpty {
                 lines.append("- 번역: \(trans)")

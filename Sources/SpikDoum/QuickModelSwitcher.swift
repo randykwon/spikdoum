@@ -1,5 +1,32 @@
 import SwiftUI
 
+struct MicLevelIndicatorView: View {
+    @ObservedObject var monitor: AudioLevelMonitor
+    let active: Bool
+    let muted: Bool
+
+    var body: some View {
+        HStack(spacing: 1.5) {
+            ForEach(0..<3, id: \.self) { index in
+                let threshold = Double(index + 1) * 0.22
+                let isLit = active && !muted && monitor.level >= threshold
+                let maxBarHeight: CGFloat = index == 1 ? 10 : 7.5
+                let barHeight: CGFloat = {
+                    guard active, !muted else { return 3 }
+                    let scaled = 3 + CGFloat(min(1.0, max(0.0, monitor.level * 1.15 - Double(index) * 0.10))) * (maxBarHeight - 3)
+                    return max(3, min(10, scaled))
+                }()
+                Capsule()
+                    .fill(isLit ? Color.green : Color.secondary.opacity(active && !muted ? 0.35 : 0.18))
+                    .frame(width: 2.2, height: barHeight)
+            }
+        }
+        .frame(height: 10)
+        .animation(.linear(duration: 0.07), value: monitor.level)
+        .accessibilityLabel(active && !muted ? "마이크 입력 레벨" : "마이크 비활성")
+    }
+}
+
 struct QuickAudioSourceMenu: View {
     @ObservedObject var model: AppModel
     var compact: Bool = false
@@ -102,9 +129,9 @@ struct QuickAudioSourceMenu: View {
                             model.selectedInputUID = ""
                         } label: {
                             if model.selectedInputUID.isEmpty {
-                                Label("시스템 기본 입력", systemImage: "checkmark")
+                                Label("시스템 기본 입력 (macOS 변경 시 즉시 적용)", systemImage: "checkmark")
                             } else {
-                                Text("시스템 기본 입력")
+                                Text("시스템 기본 입력 (macOS 변경 시 즉시 적용)")
                             }
                         }
                         ForEach(model.inputDevices) { device in
@@ -125,9 +152,17 @@ struct QuickAudioSourceMenu: View {
             HStack(spacing: 4) {
                 Image(systemName: pillIcon)
                     .font(.caption2)
+                if model.audioInputMode != .systemOnly {
+                    MicLevelIndicatorView(
+                        monitor: model.micLevelMonitor,
+                        active: model.listening,
+                        muted: model.micMuted
+                    )
+                }
                 Text(pillLabel)
                     .font(.caption2.weight(.semibold))
                     .lineLimit(1)
+                    .truncationMode(.tail)
             }
             .padding(.horizontal, compact ? 6 : 8)
             .padding(.vertical, 3)
@@ -135,9 +170,9 @@ struct QuickAudioSourceMenu: View {
             .background(tintColor.opacity((model.micMuted || model.audioInputMode == .micAndSystem) ? 0.14 : 0.10), in: Capsule())
         }
         .menuStyle(.borderlessButton)
-        .fixedSize()
+        .fixedSize(horizontal: !compact, vertical: true)
         .disabled(model.starting)
-        .help("내 마이크 목소리와 Mac 재생음 동시 캡처 설정 (헤드셋/이어폰 사용 시 가장 깔끔하게 분리됩니다)")
+        .help("현재 마이크: \(model.activeInputName) · 내 마이크 목소리와 Mac 재생음 동시 캡처 설정 (초록 막대가 움직이면 마이크 음성이 정상 입력 중입니다)")
     }
 }
 
@@ -444,6 +479,7 @@ struct QuickSTTModelMenu: View {
                 Text(model.activeSTTModelLabel)
                     .font(.caption2.weight(.semibold))
                     .lineLimit(1)
+                    .truncationMode(.tail)
             }
             .padding(.horizontal, compact ? 6 : 8)
             .padding(.vertical, 3)
@@ -451,7 +487,7 @@ struct QuickSTTModelMenu: View {
             .background(Color.blue.opacity(0.11), in: Capsule())
         }
         .menuStyle(.borderlessButton)
-        .fixedSize()
+        .fixedSize(horizontal: !compact, vertical: true)
         .disabled(model.starting)
         .help("STT 엔진 및 모델 빠른 변경 (현재: \(model.activeSTTModelLabel))")
     }
@@ -480,6 +516,16 @@ struct QuickTranslationModelMenu: View {
 
     private var isDownloadingTranslation: Bool {
         managed.models(for: .translation).contains { managed.transfers[$0.id] != nil }
+    }
+
+    private var displayLabel: String {
+        let raw = model.activeTranslationModelLabel
+        guard compact else { return raw }
+        return raw
+            .replacingOccurrences(of: " Instruct", with: "")
+            .replacingOccurrences(of: " · Q4", with: "")
+            .replacingOccurrences(of: " · Q5", with: "")
+            .replacingOccurrences(of: " · Q8", with: "")
     }
 
     var body: some View {
@@ -577,9 +623,10 @@ struct QuickTranslationModelMenu: View {
                     Image(systemName: model.settings.translation == .managed ? "sparkles" : model.settings.translation == .apple ? "character.bubble" : "network")
                         .font(.caption2)
                 }
-                Text(model.activeTranslationModelLabel)
+                Text(displayLabel)
                     .font(.caption2.weight(.semibold))
                     .lineLimit(1)
+                    .truncationMode(.tail)
             }
             .padding(.horizontal, compact ? 6 : 8)
             .padding(.vertical, 3)
@@ -587,7 +634,7 @@ struct QuickTranslationModelMenu: View {
             .background(Color.purple.opacity(0.11), in: Capsule())
         }
         .menuStyle(.borderlessButton)
-        .fixedSize()
+        .fixedSize(horizontal: !compact, vertical: true)
         .help("번역 엔진 및 모델 빠른 변경 (현재: \(model.activeTranslationModelLabel))")
     }
 }

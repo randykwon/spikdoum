@@ -208,13 +208,7 @@ final class ManagedAudioBufferer: @unchecked Sendable {
     }
     func append(_ buffer: AVAudioPCMBuffer) {
         // Audio engine buffers are reused after the tap returns; own the samples first.
-        guard let copy = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: buffer.frameLength) else { return }
-        copy.frameLength = buffer.frameLength
-        let source = UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList)
-        let target = UnsafeMutableAudioBufferListPointer(copy.mutableAudioBufferList)
-        for (input, output) in zip(source, target) {
-            if let from = input.mData, let to = output.mData { memcpy(to, from, Int(min(input.mDataByteSize, output.mDataByteSize))) }
-        }
+        guard let copy = AudioBufferUtilities.copy(buffer) else { return }
         queue.async { self.consume(copy) }
     }
     private func consume(_ buffer: AVAudioPCMBuffer) {
@@ -325,6 +319,7 @@ final class AudioMuteFlag: @unchecked Sendable {
     private var pending: [Data] = []
     private var worker: Task<Void, Never>?
     private var interimTask: Task<Void, Never>?
+    private var interimTaskID = UUID()
     private var agreement = LocalAgreementTracker()
     private var interimText = ""
     private var warmCandidateLang: String?
@@ -346,6 +341,8 @@ final class AudioMuteFlag: @unchecked Sendable {
     private var onLatency: ((Int) -> Void)?
     private var onDetectedLanguage: ((LanguageDetectionResult) -> Void)?
     private var routeObserver: NSObjectProtocol?
+    private var watchdogTask: Task<Void, Never>?
+    private let tapHealth = MicTapHealthTracker()
     private var audioStartedAt = Date.distantPast
     func start(
         language: String,
@@ -384,9 +381,14 @@ final class AudioMuteFlag: @unchecked Sendable {
         let engine = configured.engine
         let input = engine.inputNode
         let format = configured.format
+        let expectedDeviceID = configured.deviceID
+        let explicitDeviceSelected = !inputDeviceUID.isEmpty
         let bufferer = bufferer
         let muteFlag = muteFlag
+        let tapHealth = tapHealth
+        tapHealth.reset()
         input.installTap(onBus: 0, bufferSize: 512, format: format) { buffer, _ in
+            tapHealth.recordBuffer()
             guard !muteFlag.isMuted else { return }
             bufferer.append(buffer)
             onAudioBuffer?(buffer)
@@ -394,14 +396,43 @@ final class AudioMuteFlag: @unchecked Sendable {
         self.engine = engine
         do { engine.prepare(); try engine.start() } catch { stop(); throw error }
         audioStartedAt = Date()
+        tapHealth.reset(at: audioStartedAt)
         routeObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in Task { @MainActor in
             guard let self, self.active, self.generation == token, self.engine === engine else { return }
-            try? await Task.sleep(for: .milliseconds(250))
+            try? await Task.sleep(for: .milliseconds(350))
             guard self.active, self.generation == token, self.engine === engine else { return }
-            if engine.isRunning && Date().timeIntervalSince(self.audioStartedAt) < 1.5 { return }
-            if engine.isRunning { return }
-            self.onError?("[AUDIO_ROUTE_CHANGED] 로컬 STT 마이크 형식이 바뀌었습니다.")
+            let snapshot = AudioInputDevices.routeSnapshot(
+                engine: engine,
+                expectedFormat: format,
+                expectedDeviceID: expectedDeviceID,
+                explicitDeviceSelected: explicitDeviceSelected,
+                lastBufferAt: self.tapHealth.lastBufferDate(),
+                isMuted: self.muteFlag.isMuted,
+                startedAt: self.audioStartedAt
+            )
+            guard AudioInputDevices.needsRouteReconnect(snapshot, maxStallSeconds: 1.2) else { return }
+            self.onError?("[AUDIO_ROUTE_CHANGED] 로컬 STT 마이크 경로/형식이 변경되어 재연결합니다.")
         } }
+        watchdogTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled, let self, self.active, self.generation == token, self.engine === engine else { return }
+                let now = Date()
+                let snapshot = AudioInputDevices.routeSnapshot(
+                    engine: engine,
+                    expectedFormat: format,
+                    expectedDeviceID: expectedDeviceID,
+                    explicitDeviceSelected: explicitDeviceSelected,
+                    lastBufferAt: self.tapHealth.lastBufferDate(),
+                    isMuted: self.muteFlag.isMuted,
+                    startedAt: self.audioStartedAt
+                )
+                if AudioInputDevices.needsRouteReconnect(snapshot, now: now, maxStallSeconds: 3.5) {
+                    self.onError?("[AUDIO_ROUTE_CHANGED] 로컬 STT 마이크 입력이 중단되어 자동 재연결합니다.")
+                    return
+                }
+            }
+        }
     }
     func setMuted(_ value: Bool) {
         muteFlag.set(value)
@@ -448,13 +479,21 @@ final class AudioMuteFlag: @unchecked Sendable {
     private func runInterim(_ pcm: Data, token: UUID) {
         // Never queue or compete with finalized utterances or another in-flight interim request.
         guard interimTask == nil, pending.isEmpty, worker == nil else { return }
+        let taskID = UUID()
+        interimTaskID = taskID
         let reqLang = effectiveRequestLanguage
         let contextPrompt = Date().timeIntervalSince(lastCleanChunkAt) <= 3.5
             ? ManagedSTTPolicy.safePrompt(from: lastCleanChunk)
             : ""
         let key = self.key
         interimTask = Task { [weak self] in
-            defer { Task { @MainActor in self?.interimTask = nil } }
+            defer {
+                Task { @MainActor in
+                    if let self, self.interimTaskID == taskID {
+                        self.interimTask = nil
+                    }
+                }
+            }
             let start = Date()
             do {
                 let result = try await ManagedSTTClient(key: key).transcribe(
@@ -483,6 +522,7 @@ final class AudioMuteFlag: @unchecked Sendable {
     private func enqueue(_ pcm: Data) {
         interimTask?.cancel()
         interimTask = nil
+        interimTaskID = UUID()
         if pending.count >= 24 {
             pending.removeFirst()
         }
@@ -560,17 +600,18 @@ final class AudioMuteFlag: @unchecked Sendable {
     }
     func finish() async {
         stopMicrophone()
-        interimTask?.cancel(); interimTask = nil
+        interimTask?.cancel(); interimTask = nil; interimTaskID = UUID()
         if let tail = await bufferer.finish(), active { enqueue(tail) }
         if let worker { await worker.value }
     }
     private func stopMicrophone() {
+        watchdogTask?.cancel(); watchdogTask = nil
         if let routeObserver { NotificationCenter.default.removeObserver(routeObserver); self.routeObserver = nil }
         if let engine { engine.stop(); engine.inputNode.removeTap(onBus: 0); self.engine = nil }
     }
     func stop() {
         active = false; generation = UUID(); stopMicrophone(); bufferer.stop()
-        interimTask?.cancel(); interimTask = nil; interimText = ""; agreement.reset()
+        interimTask?.cancel(); interimTask = nil; interimTaskID = UUID(); interimText = ""; agreement.reset()
         worker?.cancel(); worker = nil; pending = []
     }
 }

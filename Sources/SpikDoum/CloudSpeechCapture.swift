@@ -97,6 +97,8 @@ final class CloudSpeechCapture {
     private var heartbeat: Task<Void, Never>?
     private var token = UUID()
     private var routeObserver: NSObjectProtocol?
+    private var watchdogTask: Task<Void, Never>?
+    private let tapHealth = MicTapHealthTracker()
     private let muteFlag = AudioMuteFlag()
     func setMuted(_ value: Bool) {
         muteFlag.set(value)
@@ -121,6 +123,8 @@ final class CloudSpeechCapture {
         let engine = configured.engine
         let input = engine.inputNode
         let format = configured.format
+        let expectedDeviceID = configured.deviceID
+        let explicitDeviceSelected = !inputDeviceUID.isEmpty
         let socket = URLSession.shared.webSocketTask(with: Self.request(key: key, sampleRate: Int(format.sampleRate), language: language))
         self.socket = socket
         socket.resume()
@@ -158,25 +162,57 @@ final class CloudSpeechCapture {
             }
         }
         let audioStartedAt = Date()
+        let tapHealth = tapHealth
+        tapHealth.reset(at: audioStartedAt)
         routeObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
             Task { @MainActor in
-                guard let self, self.token == sessionToken else { return }
-                try? await Task.sleep(for: .milliseconds(250))
-                guard self.token == sessionToken else { return }
-                if engine.isRunning && Date().timeIntervalSince(audioStartedAt) < 1.5 { return }
-                if engine.isRunning { return }
-                onError("[AUDIO_ROUTE_CHANGED] Bluetooth 입력 형식이 변경되었습니다.")
+                guard let self, self.token == sessionToken, self.engine === engine else { return }
+                try? await Task.sleep(for: .milliseconds(350))
+                guard self.token == sessionToken, self.engine === engine else { return }
+                let snapshot = AudioInputDevices.routeSnapshot(
+                    engine: engine,
+                    expectedFormat: format,
+                    expectedDeviceID: expectedDeviceID,
+                    explicitDeviceSelected: explicitDeviceSelected,
+                    lastBufferAt: self.tapHealth.lastBufferDate(),
+                    isMuted: self.muteFlag.isMuted,
+                    startedAt: audioStartedAt
+                )
+                guard AudioInputDevices.needsRouteReconnect(snapshot, maxStallSeconds: 1.2) else { return }
+                onError("[AUDIO_ROUTE_CHANGED] 클라우드 STT 마이크 경로/형식이 변경되어 재연결합니다.")
             }
         }
         let muteFlag = muteFlag
         input.installTap(onBus: 0, bufferSize: 512, format: format) { buffer, _ in
+            tapHealth.recordBuffer()
             guard !muteFlag.isMuted else { return }
             sender.append(buffer)
             onAudioBuffer?(buffer)
         }
         do { engine.prepare(); try engine.start() } catch { stop(); throw error }
+        watchdogTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled, let self, self.token == sessionToken, self.engine === engine else { return }
+                let now = Date()
+                let snapshot = AudioInputDevices.routeSnapshot(
+                    engine: engine,
+                    expectedFormat: format,
+                    expectedDeviceID: expectedDeviceID,
+                    explicitDeviceSelected: explicitDeviceSelected,
+                    lastBufferAt: self.tapHealth.lastBufferDate(),
+                    isMuted: self.muteFlag.isMuted,
+                    startedAt: audioStartedAt
+                )
+                if AudioInputDevices.needsRouteReconnect(snapshot, now: now, maxStallSeconds: 3.5) {
+                    onError("[AUDIO_ROUTE_CHANGED] 클라우드 STT 마이크 입력이 중단되어 자동 재연결합니다.")
+                    return
+                }
+            }
+        }
     }
     func stop() {
+        watchdogTask?.cancel(); watchdogTask = nil
         if let observer = routeObserver { NotificationCenter.default.removeObserver(observer); routeObserver = nil }
         token = UUID()
         engine?.stop()

@@ -44,35 +44,99 @@ final class ManagedModelDownload: NSObject, URLSessionDownloadDelegate, @uncheck
     private var lastProgress = Date.distantPast
     private var session: URLSession?
     private var task: URLSessionDownloadTask?
-    var progress: ((Double, Bool) -> Void)?
-    var completion: ((Result<Void, Error>) -> Void)?
+    private var progressHandler: ((Double, Bool) -> Void)?
+    private var completionHandler: ((Result<Void, Error>) -> Void)?
+
+    var progress: ((Double, Bool) -> Void)? {
+        get { lock.lock(); defer { lock.unlock() }; return progressHandler }
+        set { lock.lock(); progressHandler = newValue; lock.unlock() }
+    }
+    var completion: ((Result<Void, Error>) -> Void)? {
+        get { lock.lock(); defer { lock.unlock() }; return completionHandler }
+        set { lock.lock(); completionHandler = newValue; lock.unlock() }
+    }
+
     init(model: ManagedModel, store: ManagedModelStore) { self.model = model; self.store = store }
+
     func start() {
         let configuration = URLSessionConfiguration.default
         configuration.timeoutIntervalForRequest = 60
         configuration.timeoutIntervalForResource = 3600
         let queue = OperationQueue(); queue.maxConcurrentOperationCount = 1
-        session = URLSession(configuration: configuration, delegate: self, delegateQueue: queue)
-        task = session!.downloadTask(with: model.url)
-        task!.resume()
+        let newSession = URLSession(configuration: configuration, delegate: self, delegateQueue: queue)
+        let newTask = newSession.downloadTask(with: model.url)
+        lock.lock()
+        let alreadyCancelled = cancelled
+        if !alreadyCancelled {
+            session = newSession
+            task = newTask
+        }
+        lock.unlock()
+        if alreadyCancelled {
+            newSession.invalidateAndCancel()
+            finish(.failure(CancellationError()))
+            return
+        }
+        newTask.resume()
     }
-    func cancel() { lock.lock(); cancelled = true; lock.unlock(); task?.cancel() }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let activeTask = task
+        lock.unlock()
+        activeTask?.cancel()
+    }
+
     private func isCancelled() -> Bool { lock.lock(); defer { lock.unlock() }; return cancelled }
+
     private func finish(_ result: Result<Void, Error>) {
-        guard !completed else { return }; completed = true
-        completion?(result); session?.finishTasksAndInvalidate(); session = nil; task = nil
+        lock.lock()
+        guard !completed else { lock.unlock(); return }
+        completed = true
+        let handler = completionHandler
+        completionHandler = nil
+        progressHandler = nil
+        let activeSession = session
+        session = nil
+        task = nil
+        lock.unlock()
+        handler?(result)
+        activeSession?.finishTasksAndInvalidate()
     }
+
+    private func reportProgress(_ value: Double, verifying: Bool, throttle: Bool) {
+        lock.lock()
+        let now = Date()
+        if throttle && now.timeIntervalSince(lastProgress) <= 0.2 {
+            lock.unlock()
+            return
+        }
+        lastProgress = now
+        let handler = progressHandler
+        lock.unlock()
+        handler?(value, verifying)
+    }
+
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
-        guard Date().timeIntervalSince(lastProgress) > 0.2 else { return }
-        lastProgress = Date(); progress?(min(1, Double(totalBytesWritten) / Double(model.bytes)), false)
+        let denom = Double(max(1, model.bytes))
+        reportProgress(min(1, Double(totalBytesWritten) / denom), verifying: false, throttle: true)
     }
+
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         do {
-            guard let http = downloadTask.response as? HTTPURLResponse, http.statusCode == 200, http.url?.scheme == "https" else { throw CloudFailure(message: "모델 다운로드 서버가 정상 파일을 반환하지 않았습니다.") }
-            progress?(1, true)
+            guard let http = downloadTask.response as? HTTPURLResponse, http.statusCode == 200, http.url?.scheme == "https" else {
+                throw CloudFailure(message: "모델 다운로드 서버가 정상 파일을 반환하지 않았습니다.")
+            }
+            reportProgress(1, verifying: true, throttle: false)
             try store.finalize(location, model: model, cancelled: isCancelled)
             finish(.success(()))
-        } catch { finish(.failure(error)) }
+        } catch {
+            finish(.failure(error))
+        }
     }
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) { if let error { finish(.failure(error)) } }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error { finish(.failure(error)) }
+    }
 }

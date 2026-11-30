@@ -21,28 +21,27 @@ struct SpikDoumApp: App {
         WindowGroup("SpikDoum", id: "main") {
             ContentView(model: model)
                 .frame(minWidth: 1060, minHeight: 760)
-                .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in model.stop(); model.saveSynchronously(); model.managedModels.shutdown() }
         }
         .commands {
             CommandMenu(model.t("menu.conversation")) {
                 Button(model.t("action.newConversation")) { model.newConversation(autoStart: true) }.keyboardShortcut("n")
-                Toggle("내 마이크 음소거", isOn: $model.micMuted).keyboardShortcut("m", modifiers: [.command, .shift]).disabled(model.systemAudioOnly)
-                Toggle("심플 패스트 모드 (STT · 번역 전용)", isOn: $model.simpleFastMode).keyboardShortcut("f", modifiers: [.command, .shift])
-                Toggle("상단 패널 접기", isOn: $model.topHeaderCollapsed).keyboardShortcut("t", modifiers: [.command, .shift])
-                Toggle("대화 목록 마우스 자동 숨김", isOn: $model.sidebarAutoHide).keyboardShortcut("l", modifiers: [.command, .shift])
-                Button("발표 질문기록 저장") { model.captureRecentQuestionAsPostIt() }
+                Toggle(model.t("menu.muteMic"), isOn: $model.micMuted).keyboardShortcut("m", modifiers: [.command, .shift]).disabled(model.systemAudioOnly)
+                Toggle(model.t("menu.simpleFastMode"), isOn: $model.simpleFastMode).keyboardShortcut("f", modifiers: [.command, .shift])
+                Toggle(model.t("menu.collapseTopHeader"), isOn: $model.topHeaderCollapsed).keyboardShortcut("t", modifiers: [.command, .shift])
+                Toggle(model.t("menu.sidebarAutoHide"), isOn: $model.sidebarAutoHide).keyboardShortcut("l", modifiers: [.command, .shift])
+                Button(model.t("menu.saveQuestionNote")) { model.captureRecentQuestionAsPostIt() }
                     .keyboardShortcut("q", modifiers: [.command, .option])
-                    .disabled(model.perspective != .presentation || model.current == nil || model.current?.archivedAt != nil)
-                Button("교육 창 조용히 캡처") { Task { await model.captureLearningScreenNow(automatic: false) } }
+                    .disabled(model.current == nil || model.current?.archivedAt != nil)
+                Button(model.t("menu.captureLearningScreen")) { Task { await model.captureLearningScreenNow(automatic: false) } }
                     .keyboardShortcut("s", modifiers: [.command, .option])
                     .disabled(model.current == nil || model.current?.archivedAt != nil)
-                Toggle("화면 공유에서 창 숨기기", isOn: $model.hideFromScreenShare).keyboardShortcut("h", modifiers: [.command, .shift])
+                Toggle(model.t("menu.hideFromScreenShare"), isOn: $model.hideFromScreenShare).keyboardShortcut("h", modifiers: [.command, .shift])
                 Divider()
-                Menu("퍼스펙티브 전환") {
-                    Button("기본") { model.switchPerspective(.standard) }.keyboardShortcut("1", modifiers: [.command])
-                    Button("프레젠테이션") { model.switchPerspective(.presentation) }.keyboardShortcut("2", modifiers: [.command])
-                    Button("미팅") { model.switchPerspective(.meeting) }.keyboardShortcut("3", modifiers: [.command])
-                    Button("온라인 교육") { model.switchPerspective(.learning) }.keyboardShortcut("4", modifiers: [.command])
+                Menu(model.t("menu.perspectives")) {
+                    Button(model.t("perspective.standard")) { model.switchPerspective(.standard) }.keyboardShortcut("1", modifiers: [.command])
+                    Button(model.t("perspective.presentation")) { model.switchPerspective(.presentation) }.keyboardShortcut("2", modifiers: [.command])
+                    Button(model.t("perspective.meeting")) { model.switchPerspective(.meeting) }.keyboardShortcut("3", modifiers: [.command])
+                    Button(model.t("perspective.learning")) { model.switchPerspective(.learning) }.keyboardShortcut("4", modifiers: [.command])
                 }
                 Menu("STT · 번역 5단계 속도/정확도") {
                     Button("⚡ 초고속 하이브리드 (STT 초신속 · Apple 번역 · 로컬 LLM)") { Task { await model.applyHybridFastPreset() } }.keyboardShortcut("0", modifiers: [.command, .option])
@@ -84,7 +83,10 @@ struct SpikDoumApp: App {
 struct WindowLevel: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
-        DispatchQueue.main.async { view.window?.level = .floating; view.window?.collectionBehavior = [.fullScreenAuxiliary, .canJoinAllSpaces] }
+        DispatchQueue.main.async { [weak view] in
+            view?.window?.level = .floating
+            view?.window?.collectionBehavior = [.fullScreenAuxiliary, .canJoinAllSpaces]
+        }
         return view
     }
     func updateNSView(_ nsView: NSView, context: Context) {}
@@ -94,6 +96,7 @@ struct ContentView: View {
     @Environment(\.openWindow) private var openWindow
     @AppStorage("showSummaryScriptPanel") private var showSummaryScriptPanel = true
     @AppStorage("showLearningCapturesPanelV1") private var showLearningCapturesPanel = true
+    @AppStorage("showQuestionNotesPanelV1") private var showQuestionNotesPanel = false
     @State private var sidebarHoverVisible = false
     @FocusState private var sidebarSearchFocused: Bool
     @State private var focusLayout: (summaryScript: Bool, sidebarAutoHide: Bool)?
@@ -132,6 +135,222 @@ struct ContentView: View {
         if model.deletionMode == .archive { model.archiveConversation(id) }
         else { pendingDeletion = [id] }
     }
+    @ViewBuilder
+    private func linkedDockPanelView(
+        _ panel: LinkedDockPanelKind,
+        visibleSet: Set<LinkedDockPanelKind>,
+        isStacked: Bool
+    ) -> some View {
+        let dragID = "ldock-\(panel.rawValue)"
+        let dock = model.panelLayout.linkedDock
+        let showBar = !model.topHeaderCollapsed && (visibleSet.count > 1 || panel != .main)
+        let onHide: (() -> Void)? = {
+            switch panel {
+            case .main: return nil
+            case .coach:
+                return model.panelLayout.canHide(.coach, includeCoach: true) ? {
+                    model.panelLayout.setVisible(.coach, false, includeCoach: true)
+                } : nil
+            case .summary:
+                return {
+                    model.panelLayout.setVisible(.summary, false)
+                    if !model.panelLayout.hasAnySummaryScriptVisible { showSummaryScriptPanel = false }
+                }
+            case .script:
+                return {
+                    model.panelLayout.setVisible(.script, false)
+                    if !model.panelLayout.hasAnySummaryScriptVisible { showSummaryScriptPanel = false }
+                }
+            case .learningCaptures:
+                return { showLearningCapturesPanel = false }
+            case .questionNotes:
+                return { showQuestionNotesPanel = false }
+            }
+        }()
+
+        VStack(alignment: .leading, spacing: model.topHeaderCollapsed ? 4 : 6) {
+            if showBar {
+                PanelReorderBar(
+                    title: panel.title(in: model.uiLanguage),
+                    icon: panel.icon,
+                    dragPayload: dragID,
+                    canMoveLeft: dock.canMoveLeft(panel, visible: visibleSet),
+                    canMoveRight: dock.canMoveRight(panel, visible: visibleSet),
+                    moveLeftHelp: model.t("panel.moveLeft"),
+                    moveRightHelp: model.t("panel.moveRight"),
+                    dragHelp: "드래그하여 위·아래로 쌓거나 위치를 바꿉니다",
+                    onMoveLeft: {
+                        model.panelLayout.linkedDock.moveLeft(panel, visible: visibleSet)
+                    },
+                    onMoveRight: {
+                        model.panelLayout.linkedDock.moveRight(panel, visible: visibleSet)
+                    },
+                    canMoveUp: dock.canMoveUp(panel, visible: visibleSet),
+                    canMoveDown: dock.canMoveDown(panel, visible: visibleSet),
+                    onMoveUp: {
+                        model.panelLayout.linkedDock.moveUp(panel, visible: visibleSet)
+                    },
+                    onMoveDown: {
+                        model.panelLayout.linkedDock.moveDown(panel, visible: visibleSet)
+                    },
+                    isStacked: isStacked,
+                    canToggleStack: dock.canToggleStack(panel, visible: visibleSet),
+                    onToggleStack: {
+                        model.panelLayout.linkedDock.toggleStackOrSplit(panel, visible: visibleSet)
+                    },
+                    hideHelp: "\(panel.title(in: model.uiLanguage)) 패널 숨기기",
+                    onHide: onHide
+                )
+            }
+
+            switch panel {
+            case .main:
+                LinkedConversationView(model: model, coachInSeparatePanel: true)
+            case .coach:
+                CoachView(model: model, pausesLiveReadingOnScroll: false)
+            case .summary:
+                if model.panelLayout.isVisible(.summary) {
+                    SummaryPanel(model: model)
+                } else {
+                    VStack(alignment: .leading, spacing: 8) {
+                        TranslationKeywordsView(model: model, resizeHandleOnTop: false)
+                            .frame(maxWidth: .infinity)
+                        Spacer(minLength: 0)
+                    }
+                }
+            case .script:
+                FullScriptPanel(model: model)
+            case .learningCaptures:
+                LearningScreenCapturesPanel(model: model) {
+                    showLearningCapturesPanel = false
+                }
+            case .questionNotes:
+                QuestionNotesSidePanel(model: model) {
+                    showQuestionNotesPanel = false
+                }
+            }
+        }
+        .dockPanelDropTarget(targetID: dragID, acceptedPrefix: "ldock-") { payload, placement in
+            guard let source = LinkedDockPanelKind(rawValue: String(payload.dropFirst("ldock-".count))) else {
+                return false
+            }
+            model.panelLayout.linkedDock.drop(source, onto: panel, placement: placement)
+            return true
+        }
+    }
+
+    @ViewBuilder
+    private func splitDockPanelView(
+        _ panel: SplitDockPanelKind,
+        visibleSet: Set<SplitDockPanelKind>,
+        isStacked: Bool
+    ) -> some View {
+        let dragID = "sdock-\(panel.rawValue)"
+        let dock = model.panelLayout.splitDock
+        let onHide: (() -> Void)? = {
+            switch panel {
+            case .stt:
+                return model.panelLayout.canHide(.stt, includeCoach: !model.simpleFastMode) ? {
+                    model.panelLayout.setVisible(.stt, false, includeCoach: !model.simpleFastMode)
+                } : nil
+            case .translation:
+                return model.panelLayout.canHide(.translation, includeCoach: !model.simpleFastMode) ? {
+                    model.panelLayout.setVisible(.translation, false, includeCoach: !model.simpleFastMode)
+                } : nil
+            case .coach:
+                return model.panelLayout.canHide(.coach, includeCoach: true) ? {
+                    model.panelLayout.setVisible(.coach, false, includeCoach: true)
+                } : nil
+            case .summary:
+                return {
+                    model.panelLayout.setVisible(.summary, false)
+                    if !model.panelLayout.hasAnySummaryScriptVisible { showSummaryScriptPanel = false }
+                }
+            case .script:
+                return {
+                    model.panelLayout.setVisible(.script, false)
+                    if !model.panelLayout.hasAnySummaryScriptVisible { showSummaryScriptPanel = false }
+                }
+            case .learningCaptures:
+                return { showLearningCapturesPanel = false }
+            case .questionNotes:
+                return { showQuestionNotesPanel = false }
+            }
+        }()
+
+        VStack(alignment: .leading, spacing: model.topHeaderCollapsed ? 4 : 6) {
+            if !model.topHeaderCollapsed {
+                PanelReorderBar(
+                    title: panel.title(in: model.uiLanguage),
+                    icon: panel.icon,
+                    dragPayload: dragID,
+                    canMoveLeft: dock.canMoveLeft(panel, visible: visibleSet),
+                    canMoveRight: dock.canMoveRight(panel, visible: visibleSet),
+                    moveLeftHelp: model.t("panel.moveLeft"),
+                    moveRightHelp: model.t("panel.moveRight"),
+                    dragHelp: "드래그하여 위·아래로 쌓거나 위치를 바꿉니다",
+                    onMoveLeft: {
+                        model.panelLayout.splitDock.moveLeft(panel, visible: visibleSet)
+                    },
+                    onMoveRight: {
+                        model.panelLayout.splitDock.moveRight(panel, visible: visibleSet)
+                    },
+                    canMoveUp: dock.canMoveUp(panel, visible: visibleSet),
+                    canMoveDown: dock.canMoveDown(panel, visible: visibleSet),
+                    onMoveUp: {
+                        model.panelLayout.splitDock.moveUp(panel, visible: visibleSet)
+                    },
+                    onMoveDown: {
+                        model.panelLayout.splitDock.moveDown(panel, visible: visibleSet)
+                    },
+                    isStacked: isStacked,
+                    canToggleStack: dock.canToggleStack(panel, visible: visibleSet),
+                    onToggleStack: {
+                        model.panelLayout.splitDock.toggleStackOrSplit(panel, visible: visibleSet)
+                    },
+                    hideHelp: "\(panel.title(in: model.uiLanguage)) 패널 숨기기",
+                    onHide: onHide
+                )
+            }
+
+            switch panel {
+            case .stt:
+                splitPanelContent(for: .stt)
+            case .translation:
+                splitPanelContent(for: .translation)
+            case .coach:
+                splitPanelContent(for: .coach)
+            case .summary:
+                if model.panelLayout.isVisible(.summary) {
+                    SummaryPanel(model: model)
+                } else {
+                    VStack(alignment: .leading, spacing: 8) {
+                        TranslationKeywordsView(model: model, resizeHandleOnTop: false)
+                            .frame(maxWidth: .infinity)
+                        Spacer(minLength: 0)
+                    }
+                }
+            case .script:
+                FullScriptPanel(model: model)
+            case .learningCaptures:
+                LearningScreenCapturesPanel(model: model) {
+                    showLearningCapturesPanel = false
+                }
+            case .questionNotes:
+                QuestionNotesSidePanel(model: model) {
+                    showQuestionNotesPanel = false
+                }
+            }
+        }
+        .dockPanelDropTarget(targetID: dragID, acceptedPrefix: "sdock-") { payload, placement in
+            guard let source = SplitDockPanelKind(rawValue: String(payload.dropFirst("sdock-".count))) else {
+                return false
+            }
+            model.panelLayout.splitDock.drop(source, onto: panel, placement: placement)
+            return true
+        }
+    }
+
     @ViewBuilder
     private func splitPanelContent(for panel: WorkspacePanelKind) -> some View {
         switch panel {
@@ -317,43 +536,107 @@ struct ContentView: View {
                         .background(Color(nsColor: .windowBackgroundColor))
                     Divider()
                 }
-                VStack(alignment: .leading, spacing: model.topHeaderCollapsed ? 5 : 8) {
+                VStack(alignment: .leading, spacing: model.topHeaderCollapsed ? 4 : 6) {
                 if model.topHeaderCollapsed {
                     collapsedTopHeaderBar
                 } else {
-                HStack(spacing: 10) {
+                // Unified Row 1: New Conversation + Perspective Switcher + Title/Status + Compact Utilities + Start/Stop
+                HStack(spacing: 8) {
                     Button {
                         showingArchive = false
                         model.newConversation(autoStart: true)
                     } label: {
                         Label(model.t("action.newConversation"), systemImage: "plus")
                     }
+                    .controlSize(.small)
                     .fixedSize()
                     .help(model.t("action.newConversation") + " (⌘N)")
                     .disabled(model.starting)
-                    VStack(alignment: .leading) {
-                        Text(model.current?.title ?? model.t("action.newConversation")).font(.headline).lineLimit(1)
-                        Label(model.sttStatus, systemImage: model.listening ? "waveform" : "mic")
-                            .font(.caption).foregroundStyle(model.listening ? .green : .secondary)
-                            .lineLimit(1)
-                    }
-                    Spacer()
-                    if let item = model.current {
-                        Button { model.openReplay(item.id) } label: { Label(model.t("action.replay"), systemImage: "play.circle") }
-                            .help(model.t("action.replayMenu") + " (⌘R)")
-                            .disabled(model.starting || (item.transcript.isEmpty && (item.audioClips ?? []).isEmpty))
-                        Button {
-                            if let error = ConversationExport.saveWithPanel(item) { model.message = error }
-                        } label: { Image(systemName: "square.and.arrow.up") }
-                            .help(model.t("action.exportMarkdown") + " (⌘E)")
-                        if item.archivedAt != nil {
-                            Button(model.t("action.restore")) { model.restoreConversation(item.id); showingArchive = false }
-                        } else {
-                            Button { requestRemoval(item.id) } label: { Image(systemName: model.deletionMode == .archive ? "archivebox" : "trash") }
-                                .help(model.deletionMode == .archive ? "대화 아카이빙" : "대화 완전 삭제")
-                                .disabled(model.starting)
+
+                    // Inline Perspective Switcher (eliminates dedicated second row!)
+                    HStack(spacing: 3) {
+                        ForEach(AppPerspective.allCases) { item in
+                            let selected = model.perspective == item
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.16)) {
+                                    model.switchPerspective(item)
+                                }
+                            } label: {
+                                Label(item.title, systemImage: item.icon)
+                                    .font(.caption2.weight(selected ? .bold : .medium))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(selected ? item.accentColor : Color.clear, in: Capsule())
+                                    .foregroundStyle(selected ? Color.white : Color.primary)
+                            }
+                            .buttonStyle(.plain)
+                            .help("\(item.title) · \(item.subtitle)")
                         }
                     }
+                    .padding(2)
+                    .background(Color.secondary.opacity(0.10), in: Capsule())
+                    .fixedSize()
+
+                    // Compact Title & Live Status Dot
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(model.listening ? Color.green : Color.secondary.opacity(0.45))
+                            .frame(width: 7, height: 7)
+                        Text(model.current?.title ?? model.t("action.newConversation"))
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    .help(model.sttStatus)
+
+                    if model.perspective != .presentation {
+                        let qCount = model.activePresentation.resolvedQuestionNotes.count
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.16)) {
+                                showQuestionNotesPanel.toggle()
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "pin.fill")
+                                    .font(.caption2)
+                                Text(qCount > 0 ? "질문기록 (\(qCount))" : "질문기록")
+                                    .font(.caption2.weight(showQuestionNotesPanel ? .bold : .semibold))
+                                if model.autoCaptureQuestions {
+                                    Circle()
+                                        .fill(showQuestionNotesPanel ? Color.white : Color.green)
+                                        .frame(width: 5, height: 5)
+                                }
+                            }
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(
+                                showQuestionNotesPanel ? Color.orange : Color.orange.opacity(qCount > 0 ? 0.16 : 0.10),
+                                in: Capsule()
+                            )
+                            .foregroundStyle(showQuestionNotesPanel ? Color.white : Color.orange)
+                        }
+                        .buttonStyle(.plain)
+                        .fixedSize()
+                        .help("대화·미팅 중 자동 감지된 질문기록 패널 열기/닫기 (자동 감지 \(model.autoCaptureQuestions ? "켜짐" : "꺼짐"))")
+                    }
+
+                    if model.hideFromScreenShare {
+                        Button {
+                            model.hideFromScreenShare = false
+                        } label: {
+                            Label("공유 숨김", systemImage: "eye.slash.fill")
+                                .font(.caption2.bold())
+                                .padding(.horizontal, 7).padding(.vertical, 3)
+                                .background(Color.purple.opacity(0.16), in: Capsule())
+                                .foregroundStyle(.purple)
+                        }
+                        .buttonStyle(.plain)
+                        .fixedSize()
+                        .help("화면 공유에서 SpikDoum 창이 숨겨져 있습니다 · 클릭하여 해제")
+                    }
+
+                    Spacer(minLength: 4)
+
                     if !model.systemAudioOnly {
                         if model.micMuted {
                             Button {
@@ -362,6 +645,7 @@ struct ContentView: View {
                                 Label("마이크 음소거 해제", systemImage: "mic.slash.fill")
                             }
                             .labelStyle(.iconOnly)
+                            .controlSize(.small)
                             .buttonStyle(.borderedProminent)
                             .tint(.red)
                             .help("내 마이크 음소거됨 · 클릭 또는 ⇧⌘M으로 해제 (Mac 재생음은 계속 인식)")
@@ -372,55 +656,32 @@ struct ContentView: View {
                                 Label("내 마이크 음소거", systemImage: "mic.fill")
                             }
                             .labelStyle(.iconOnly)
+                            .controlSize(.small)
                             .help("내 마이크 음소거 (⇧⌘M · Mac 재생음은 계속 인식)")
                         }
                     }
-                    if model.simpleFastMode {
+
+                    if model.perspective != .presentation {
                         Button {
-                            withAnimation(.easeInOut(duration: 0.18)) { model.simpleFastMode = false }
-                        } label: {
-                            Label("심플 모드", systemImage: "bolt.fill")
-                        }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.borderedProminent)
-                        .tint(.orange)
-                        .help("심플 모드 켜짐 · STT·번역 성능 집중 (클릭 또는 ⇧⌘F로 전체 모드 복귀)")
-                    } else {
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.18)) { model.simpleFastMode = true }
-                        } label: {
-                            Label("심플 모드", systemImage: "bolt")
-                        }
-                        .labelStyle(.iconOnly)
-                        .help("심플 모드 켜기 · STT·번역 성능 집중 (코치·키워드·요약·스크립트 중지, ⇧⌘F)")
-                    }
-                    Button { toggleFocus() } label: {
-                        Label(isFocused ? model.t("panel.restoreLayout") : model.t("panel.focus"), systemImage: isFocused ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                    }.labelStyle(.iconOnly).help(isFocused ? model.t("panel.restoreLayout") : model.t("panel.focus"))
-                    Button { showingCaptureSettings = true } label: { Label(model.t("settings.captureTitle"), systemImage: "slider.horizontal.3") }
-                        .labelStyle(.iconOnly).help(model.t("settings.captureTitle") + " · " + model.captureSummary)
-                    Button { showingPanelFonts = true } label: { Label("글자 크기", systemImage: "textformat.size") }
-                        .labelStyle(.iconOnly).help("글자 크기")
-                        .popover(isPresented: $showingPanelFonts) { PanelFontControls(model: model).padding(20).frame(width: 460) }
-                    Button { showingModels = true } label: { Label("모델 · 서버 관리", systemImage: "server.rack") }
-                        .labelStyle(.iconOnly).help("자체 STT · 번역 모델 다운로드 및 서버 모니터")
-                    Button { showingSettings = true } label: { Label(model.t("settings.title"), systemImage: "gearshape") }
-                        .labelStyle(.iconOnly).help(model.t("settings.title")).disabled(model.starting)
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.18)) {
-                            if !showSummaryScriptPanel || !model.panelLayout.hasAnySummaryScriptVisible {
-                                showSummaryScriptPanel = true
-                                if !model.panelLayout.hasAnySummaryScriptVisible {
-                                    model.panelLayout.setVisible(.summary, true)
-                                    model.panelLayout.setVisible(.script, true)
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                if !showSummaryScriptPanel || !model.panelLayout.hasAnySummaryScriptVisible {
+                                    showSummaryScriptPanel = true
+                                    if !model.panelLayout.hasAnySummaryScriptVisible {
+                                        model.panelLayout.setVisible(.summary, true)
+                                        model.panelLayout.setVisible(.script, true)
+                                    }
+                                } else {
+                                    showSummaryScriptPanel = false
                                 }
-                            } else {
-                                showSummaryScriptPanel = false
                             }
+                        } label: {
+                            Label(model.t("panel.summaryScriptToggle"), systemImage: (showSummaryScriptPanel && model.panelLayout.hasAnySummaryScriptVisible) ? "sidebar.right" : "sidebar.squares.right")
                         }
-                    } label: {
-                        Label(model.t("panel.summaryScriptToggle"), systemImage: (showSummaryScriptPanel && model.panelLayout.hasAnySummaryScriptVisible) ? "sidebar.right" : "sidebar.squares.right")
-                    }.labelStyle(.iconOnly).help(model.t("panel.summaryScriptToggle"))
+                        .labelStyle(.iconOnly)
+                        .controlSize(.small)
+                        .help(model.t("panel.summaryScriptToggle"))
+                    }
+
                     let anyPanelHidden = model.panelLayout.hasHiddenPanels
                         || !showSummaryScriptPanel
                         || !model.showTranslationKeywords
@@ -443,63 +704,51 @@ struct ContentView: View {
                                 Label("대화 목록 마우스 자동 숨김 (⇧⌘L)", systemImage: model.sidebarAutoHide ? "checkmark" : "circle")
                             }
                             Button {
-                                withAnimation(.easeInOut(duration: 0.18)) {
-                                    model.panelLayout.toggle(.stt, includeCoach: !model.simpleFastMode)
-                                }
+                                model.panelLayout.toggle(.stt, includeCoach: !model.simpleFastMode)
                             } label: {
                                 Label("STT 원문", systemImage: model.panelLayout.isVisible(.stt) ? "checkmark" : "circle")
                             }
                             .disabled(model.panelLayout.isVisible(.stt) && !model.panelLayout.canHide(.stt, includeCoach: !model.simpleFastMode))
                             Button {
-                                withAnimation(.easeInOut(duration: 0.18)) {
-                                    model.panelLayout.toggle(.translation, includeCoach: !model.simpleFastMode)
-                                }
+                                model.panelLayout.toggle(.translation, includeCoach: !model.simpleFastMode)
                             } label: {
                                 Label("번역", systemImage: model.panelLayout.isVisible(.translation) ? "checkmark" : "circle")
                             }
                             .disabled(model.panelLayout.isVisible(.translation) && !model.panelLayout.canHide(.translation, includeCoach: !model.simpleFastMode))
                             Button {
-                                withAnimation(.easeInOut(duration: 0.18)) {
-                                    model.showTranslationKeywords.toggle()
-                                    if model.showTranslationKeywords {
-                                        showSummaryScriptPanel = true
-                                    }
+                                model.showTranslationKeywords.toggle()
+                                if model.showTranslationKeywords {
+                                    showSummaryScriptPanel = true
                                 }
                             } label: {
                                 Label("핵심 키워드", systemImage: (!model.simpleFastMode && model.showTranslationKeywords) ? "checkmark" : "circle")
                             }
                             .disabled(model.simpleFastMode)
                             Button {
-                                withAnimation(.easeInOut(duration: 0.18)) {
-                                    model.panelLayout.toggle(.coach, includeCoach: true)
-                                }
+                                model.panelLayout.toggle(.coach, includeCoach: true)
                             } label: {
                                 Label("대화 코치 (답변 · 조언)", systemImage: (!model.simpleFastMode && model.panelLayout.isVisible(.coach)) ? "checkmark" : "circle")
                             }
                             .disabled(model.simpleFastMode || (model.panelLayout.isVisible(.coach) && !model.panelLayout.canHide(.coach, includeCoach: true)))
                             Button {
-                                withAnimation(.easeInOut(duration: 0.18)) {
-                                    let currentlyVisible = showSummaryScriptPanel && model.panelLayout.isVisible(.summary)
-                                    if currentlyVisible {
-                                        model.panelLayout.setVisible(.summary, false)
-                                    } else {
-                                        showSummaryScriptPanel = true
-                                        model.panelLayout.setVisible(.summary, true)
-                                    }
+                                let currentlyVisible = showSummaryScriptPanel && model.panelLayout.isVisible(.summary)
+                                if currentlyVisible {
+                                    model.panelLayout.setVisible(.summary, false)
+                                } else {
+                                    showSummaryScriptPanel = true
+                                    model.panelLayout.setVisible(.summary, true)
                                 }
                             } label: {
                                 Label("대화 요약", systemImage: (!model.simpleFastMode && showSummaryScriptPanel && model.panelLayout.isVisible(.summary)) ? "checkmark" : "circle")
                             }
                             .disabled(model.simpleFastMode)
                             Button {
-                                withAnimation(.easeInOut(duration: 0.18)) {
-                                    let currentlyVisible = showSummaryScriptPanel && model.panelLayout.isVisible(.script)
-                                    if currentlyVisible {
-                                        model.panelLayout.setVisible(.script, false)
-                                    } else {
-                                        showSummaryScriptPanel = true
-                                        model.panelLayout.setVisible(.script, true)
-                                    }
+                                let currentlyVisible = showSummaryScriptPanel && model.panelLayout.isVisible(.script)
+                                if currentlyVisible {
+                                    model.panelLayout.setVisible(.script, false)
+                                } else {
+                                    showSummaryScriptPanel = true
+                                    model.panelLayout.setVisible(.script, true)
                                 }
                             } label: {
                                 Label("전체 스크립트", systemImage: (!model.simpleFastMode && showSummaryScriptPanel && model.panelLayout.isVisible(.script)) ? "checkmark" : "circle")
@@ -509,29 +758,28 @@ struct ContentView: View {
                         if anyPanelHidden {
                             Divider()
                             Button {
-                                withAnimation(.easeInOut(duration: 0.2)) {
-                                    showSummaryScriptPanel = true
-                                    model.showTranslationKeywords = true
-                                    model.panelLayout.showAllPanels()
-                                }
+                                showSummaryScriptPanel = true
+                                model.showTranslationKeywords = true
+                                model.panelLayout.showAllPanels()
                             } label: {
                                 Label("숨긴 패널 모두 다시 표시", systemImage: "eye")
                             }
                         }
+                        Divider()
+                        Toggle("질문기록 패널 표시", isOn: $showQuestionNotesPanel)
+                        Toggle("대화·발표 질문 자동 감지 기록", isOn: $model.autoCaptureQuestions)
                         Divider()
                         Toggle("상단 패널 접기 (⇧⌘T)", isOn: $model.topHeaderCollapsed)
                         Toggle("심플 모드 (STT · 번역 성능 집중)", isOn: $model.simpleFastMode)
                         Button(model.t("panel.coachWindow")) { openWindow(id: "coach") }
                         Divider()
                         Button(model.t("panel.swapVertical")) {
-                            withAnimation(.easeInOut(duration: 0.2)) { model.panelLayout.toggleSummaryScriptOrder() }
+                            model.panelLayout.toggleSummaryScriptOrder()
                         }
                         Button(model.t("panel.resetOrder")) {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                showSummaryScriptPanel = true
-                                model.showTranslationKeywords = true
-                                model.panelLayout.reset()
-                            }
+                            showSummaryScriptPanel = true
+                            model.showTranslationKeywords = true
+                            model.panelLayout.reset()
                         }
                     } label: {
                         ZStack(alignment: .topTrailing) {
@@ -544,59 +792,105 @@ struct ContentView: View {
                             }
                         }
                     }
+                    .controlSize(.small)
                     .help(anyPanelHidden ? "패널 표시 / 숨기기 (일부 패널 숨겨짐 · 클릭하여 복원)" : "패널 표시 / 숨기기 및 배치 관리")
+
+                    // Consolidated Tools & Settings Menu (replaces 8 cluttered toolbar buttons!)
+                    Menu {
+                        if let item = model.current {
+                            Section("현재 대화") {
+                                Button {
+                                    model.openReplay(item.id)
+                                } label: {
+                                    Label(model.t("action.replay") + " (⌘R)", systemImage: "play.circle")
+                                }
+                                .disabled(model.starting || (item.transcript.isEmpty && (item.audioClips ?? []).isEmpty))
+
+                                Button {
+                                    if let error = ConversationExport.saveWithPanel(item) { model.message = error }
+                                } label: {
+                                    Label(model.t("action.exportMarkdown") + " (⌘E)", systemImage: "square.and.arrow.up")
+                                }
+
+                                if item.archivedAt != nil {
+                                    Button {
+                                        model.restoreConversation(item.id); showingArchive = false
+                                    } label: {
+                                        Label(model.t("action.restore"), systemImage: "arrow.uturn.backward")
+                                    }
+                                } else {
+                                    Button(role: .destructive) {
+                                        requestRemoval(item.id)
+                                    } label: {
+                                        Label(model.deletionMode == .archive ? "대화 아카이빙" : "대화 완전 삭제", systemImage: model.deletionMode == .archive ? "archivebox" : "trash")
+                                    }
+                                    .disabled(model.starting)
+                                }
+                            }
+                            Divider()
+                        }
+
+                        Section("보기 · 성능") {
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.18)) { model.simpleFastMode.toggle() }
+                            } label: {
+                                Label(model.simpleFastMode ? "심플 모드 끄기 (⇧⌘F)" : "심플 모드 켜기 (⇧⌘F)", systemImage: model.simpleFastMode ? "bolt.fill" : "bolt")
+                            }
+                            Button {
+                                toggleFocus()
+                            } label: {
+                                Label(isFocused ? model.t("panel.restoreLayout") : model.t("panel.focus"), systemImage: isFocused ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                            }
+                            Button {
+                                showingPanelFonts = true
+                            } label: {
+                                Label("글자 크기 설정…", systemImage: "textformat.size")
+                            }
+                        }
+
+                        Divider()
+
+                        Section("설정 · 모델") {
+                            Button {
+                                showingCaptureSettings = true
+                            } label: {
+                                Label(model.t("settings.captureTitle") + "…", systemImage: "slider.horizontal.3")
+                            }
+                            Button {
+                                showingModels = true
+                            } label: {
+                                Label("모델 · 서버 관리…", systemImage: "server.rack")
+                            }
+                            Button {
+                                showingSettings = true
+                            } label: {
+                                Label(model.t("settings.title") + "…", systemImage: "gearshape")
+                            }
+                            .disabled(model.starting)
+                        }
+                    } label: {
+                        Label("도구 · 설정", systemImage: "ellipsis.circle")
+                            .labelStyle(.iconOnly)
+                    }
+                    .controlSize(.small)
+                    .help("다시 재생 · 내보내기 · 글자 크기 · 오디오/모델/앱 설정")
+                    .popover(isPresented: $showingPanelFonts) { PanelFontControls(model: model).padding(20).frame(width: 460) }
+
                     Button {
                         withAnimation(.easeInOut(duration: 0.18)) { model.topHeaderCollapsed = true }
                     } label: {
                         Label("상단 접기", systemImage: "chevron.up")
                     }
                     .labelStyle(.iconOnly)
-                    .help("상단 패널 접기 · 아래 내용 넓게 보기 (⇧⌘T)")
+                    .controlSize(.small)
+                    .help("상단 패널 접기 · 아래 내용 최대화 (⇧⌘T)")
+
                     Button {
                         if model.listening { model.pauseListening() } else { Task { await model.start() } }
                     } label: { Label(model.finishingCapture ? model.t("action.finishingAudio") : model.starting ? ((model.settings.stt == .managed || model.settings.stt == .parakeet || model.settings.translation == .managed) ? model.t("action.preparingModel") : model.t("action.checkingPermissions")) : model.listening ? model.t("action.stopListening") : model.t("action.startListening"), systemImage: model.listening ? "stop.fill" : "mic.fill") }
+                        .controlSize(.small)
                         .buttonStyle(.borderedProminent).disabled(model.finishingCapture || model.starting || model.current == nil || model.current?.archivedAt != nil)
                 }
-                HStack(spacing: 6) {
-                    ForEach(AppPerspective.allCases) { item in
-                        let selected = model.perspective == item
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.16)) {
-                                model.switchPerspective(item)
-                            }
-                        } label: {
-                            Label(item.title, systemImage: item.icon)
-                                .font(.caption.weight(selected ? .bold : .medium))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 4)
-                                .background(selected ? item.accentColor : Color.secondary.opacity(0.10), in: Capsule())
-                                .foregroundStyle(selected ? Color.white : Color.primary)
-                        }
-                        .buttonStyle(.plain)
-                        .help("\(item.title) · \(item.subtitle)")
-                    }
-                    if model.hideFromScreenShare {
-                        Button {
-                            model.hideFromScreenShare = false
-                        } label: {
-                            Label("화면 공유 숨김 중", systemImage: "eye.slash.fill")
-                                .font(.caption2.bold())
-                                .padding(.horizontal, 8).padding(.vertical, 3)
-                                .background(Color.purple.opacity(0.16), in: Capsule())
-                                .foregroundStyle(.purple)
-                        }
-                        .buttonStyle(.plain)
-                        .help("화면 공유에서 SpikDoum 창이 숨겨져 있습니다 · 클릭하여 해제")
-                    }
-                    Spacer()
-                    if model.perspective != .standard {
-                        Text(model.perspective.subtitle)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
-                .frame(height: 24)
                 }
                 if (model.includeSystemAudio || model.systemAudioOnly) && !model.systemAudioPermissionGranted {
                     HStack {
@@ -610,16 +904,17 @@ struct ContentView: View {
                         Text(status).foregroundStyle(.orange)
                     }.font(.caption)
                 }
-                HStack(spacing: 10) {
-                    Label(model.t("live.header"), systemImage: "waveform.circle.fill").font(.headline).foregroundStyle(.blue).lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                    Picker("범위", selection: $model.recentSeconds) {
-                        Text(model.t("range.all")).tag(0)
-                        Text(model.t("range.2min")).tag(120)
-                        Text(model.t("range.1min")).tag(60)
+                HStack(spacing: 8) {
+                    if model.perspective != .presentation {
+                        Picker("범위", selection: $model.recentSeconds) {
+                            Text(model.t("range.all")).tag(0)
+                            Text(model.t("range.2min")).tag(120)
+                            Text(model.t("range.1min")).tag(60)
+                        }
+                            .labelsHidden().frame(width: 96)
+                        Picker("보기", selection: $linkedConversationView) { Text(model.t("view.linked")).tag(true); Text(model.simpleFastMode ? "2패널 보기" : model.t("view.3panel")).tag(false) }
+                            .labelsHidden().frame(width: 92)
                     }
-                        .labelsHidden().frame(width: 104)
-                    Picker("보기", selection: $linkedConversationView) { Text(model.t("view.linked")).tag(true); Text(model.simpleFastMode ? "2패널 보기" : model.t("view.3panel")).tag(false) }
-                        .labelsHidden().frame(width: 98)
                     QuickAudioSourceMenu(model: model)
                     QuickSpeedQualityMenu(model: model)
                     Menu {
@@ -748,231 +1043,138 @@ struct ContentView: View {
                         QuickLLMModelMenu(model: model, onOpenSettings: { showingSettings = true }, onOpenManager: { showingModels = true })
                     }
                     Spacer()
-                    if !model.followLive {
-                        Text(model.hasUnreadLiveChanges ? model.t("reading.pausedReceiving") : model.t("reading.paused")).font(.caption.bold()).foregroundStyle(.orange).lineLimit(1)
+                    if model.perspective != .presentation {
+                        if !model.followLive {
+                            Text(model.hasUnreadLiveChanges ? model.t("reading.pausedReceiving") : model.t("reading.paused")).font(.caption.bold()).foregroundStyle(.orange).lineLimit(1)
+                        }
+                        Button {
+                            if model.followLive { model.pauseReading() } else { model.resumeReading() }
+                        } label: { Label(model.followLive ? model.t("reading.pause") : model.t("reading.resume"), systemImage: model.followLive ? "pause.circle" : "arrow.down.to.line").lineLimit(1) }
+                            .fixedSize()
                     }
-                    Button {
-                        if model.followLive { model.pauseReading() } else { model.resumeReading() }
-                    } label: { Label(model.followLive ? model.t("reading.pause") : model.t("reading.resume"), systemImage: model.followLive ? "pause.circle" : "arrow.down.to.line").lineLimit(1) }
-                        .fixedSize()
-                }.controlSize(.small).frame(height: 26)
+                }.controlSize(.small).frame(height: 22)
                 }
                 if model.perspective == .learning {
                     LearningCaptureToolbar(model: model, showCapturesPanel: $showLearningCapturesPanel)
                 }
-                let effectiveShowSummary = !model.simpleFastMode && showSummaryScriptPanel && (model.panelLayout.hasAnySummaryScriptVisible || model.showTranslationKeywords)
                 let effectiveShowLinkedCoach = !model.simpleFastMode && model.panelLayout.isVisible(.coach)
                 if model.perspective == .presentation {
                     PresentationWorkspaceView(model: model)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if linkedConversationView {
-                    let linkedPanels = model.panelLayout.visibleLinkedPanels(
-                        includeCoach: effectiveShowLinkedCoach,
-                        includeSummary: effectiveShowSummary
-                    )
-                    HSplitView {
-                        ForEach(Array(linkedPanels.enumerated()), id: \.element) { index, side in
-                            let isFirst = index == 0
-                            let isLast = index == linkedPanels.count - 1
-                            let dragID = "linked-\(side.rawValue)"
-                            switch side {
-                            case .summary:
-                                VStack(alignment: .leading, spacing: model.topHeaderCollapsed ? 4 : 6) {
-                                    if !model.topHeaderCollapsed {
-                                        PanelReorderBar(
-                                            title: model.t("panel.summaryScriptToggle"),
-                                            icon: "doc.text",
-                                            dragPayload: dragID,
-                                            canMoveLeft: !isFirst,
-                                            canMoveRight: !isLast,
-                                            moveLeftHelp: model.t("panel.moveLeft"),
-                                            moveRightHelp: model.t("panel.moveRight"),
-                                            dragHelp: model.t("panel.dragHint"),
-                                            onMoveLeft: { withAnimation(.easeInOut(duration: 0.2)) { model.panelLayout.moveLinked(side, by: -1, includeCoach: effectiveShowLinkedCoach, includeSummary: effectiveShowSummary) } },
-                                            onMoveRight: { withAnimation(.easeInOut(duration: 0.2)) { model.panelLayout.moveLinked(side, by: 1, includeCoach: effectiveShowLinkedCoach, includeSummary: effectiveShowSummary) } },
-                                            extraActionIcon: (model.panelLayout.isVisible(.summary) && model.panelLayout.isVisible(.script)) ? "arrow.up.arrow.down" : nil,
-                                            extraActionHelp: model.t("panel.swapVertical"),
-                                            onExtraAction: { withAnimation(.easeInOut(duration: 0.2)) { model.panelLayout.toggleSummaryScriptOrder() } },
-                                            hideHelp: "요약 · 스크립트 패널 숨기기",
-                                            onHide: { withAnimation(.easeInOut(duration: 0.18)) { showSummaryScriptPanel = false } }
-                                        )
-                                    }
-                                    SummaryScriptPanel(model: model)
-                                }
-                                .frame(minWidth: 280, idealWidth: 360)
-                                .padding(.leading, isFirst ? 0 : 10)
-                                .padding(.trailing, isLast ? 0 : 10)
-                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.accentColor, lineWidth: dropTargetPanel == dragID ? 2 : 0))
-                                .dropDestination(for: String.self) { items, _ in
-                                    dropTargetPanel = nil
-                                    guard let dragged = items.first, dragged != dragID, dragged.hasPrefix("linked-"),
-                                          let sourceKind = LinkedPanelKind(rawValue: String(dragged.dropFirst("linked-".count))) else { return false }
-                                    withAnimation(.easeInOut(duration: 0.2)) { model.panelLayout.moveLinked(sourceKind, to: side) }
-                                    return true
-                                } isTargeted: { targeted in
-                                    dropTargetPanel = targeted ? dragID : (dropTargetPanel == dragID ? nil : dropTargetPanel)
-                                }
-                            case .coach:
-                                VStack(alignment: .leading, spacing: model.topHeaderCollapsed ? 4 : 6) {
-                                    if !model.topHeaderCollapsed {
-                                        PanelReorderBar(
-                                            title: model.t("panel.coach"),
-                                            icon: "sparkles",
-                                            dragPayload: dragID,
-                                            canMoveLeft: !isFirst,
-                                            canMoveRight: !isLast,
-                                            moveLeftHelp: model.t("panel.moveLeft"),
-                                            moveRightHelp: model.t("panel.moveRight"),
-                                            dragHelp: model.t("panel.dragHint"),
-                                            onMoveLeft: { withAnimation(.easeInOut(duration: 0.2)) { model.panelLayout.moveLinked(side, by: -1, includeCoach: effectiveShowLinkedCoach, includeSummary: effectiveShowSummary) } },
-                                            onMoveRight: { withAnimation(.easeInOut(duration: 0.2)) { model.panelLayout.moveLinked(side, by: 1, includeCoach: effectiveShowLinkedCoach, includeSummary: effectiveShowSummary) } },
-                                            hideHelp: "대화 코치 패널 숨기기",
-                                            onHide: { withAnimation(.easeInOut(duration: 0.18)) { model.panelLayout.setVisible(.coach, false, includeCoach: true) } }
-                                        )
-                                    }
-                                    CoachView(model: model, pausesLiveReadingOnScroll: false)
-                                }
-                                .frame(minWidth: 270, idealWidth: 340)
-                                .padding(.leading, isFirst ? 0 : 10)
-                                .padding(.trailing, isLast ? 0 : 10)
-                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.accentColor, lineWidth: dropTargetPanel == dragID ? 2 : 0))
-                                .dropDestination(for: String.self) { items, _ in
-                                    dropTargetPanel = nil
-                                    guard let dragged = items.first, dragged != dragID, dragged.hasPrefix("linked-"),
-                                          let sourceKind = LinkedPanelKind(rawValue: String(dragged.dropFirst("linked-".count))) else { return false }
-                                    withAnimation(.easeInOut(duration: 0.2)) { model.panelLayout.moveLinked(sourceKind, to: side) }
-                                    return true
-                                } isTargeted: { targeted in
-                                    dropTargetPanel = targeted ? dragID : (dropTargetPanel == dragID ? nil : dropTargetPanel)
-                                }
-                            case .main:
-                                VStack(alignment: .leading, spacing: model.topHeaderCollapsed ? 4 : 6) {
-                                    if linkedPanels.count > 1 && !model.topHeaderCollapsed {
-                                        PanelReorderBar(
-                                            title: model.t("view.linked"),
-                                            icon: "rectangle.split.2x1",
-                                            dragPayload: dragID,
-                                            canMoveLeft: !isFirst,
-                                            canMoveRight: !isLast,
-                                            moveLeftHelp: model.t("panel.moveLeft"),
-                                            moveRightHelp: model.t("panel.moveRight"),
-                                            dragHelp: model.t("panel.dragHint"),
-                                            onMoveLeft: { withAnimation(.easeInOut(duration: 0.2)) { model.panelLayout.moveLinked(side, by: -1, includeCoach: effectiveShowLinkedCoach, includeSummary: effectiveShowSummary) } },
-                                            onMoveRight: { withAnimation(.easeInOut(duration: 0.2)) { model.panelLayout.moveLinked(side, by: 1, includeCoach: effectiveShowLinkedCoach, includeSummary: effectiveShowSummary) } }
-                                        )
-                                    }
-                                    LinkedConversationView(model: model, coachInSeparatePanel: true)
-                                }
-                                .frame(minWidth: 420, minHeight: 300)
-                                .padding(.leading, isFirst ? 0 : 10)
-                                .padding(.trailing, isLast ? 0 : 10)
-                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.accentColor, lineWidth: dropTargetPanel == dragID ? 2 : 0))
-                                .dropDestination(for: String.self) { items, _ in
-                                    dropTargetPanel = nil
-                                    guard let dragged = items.first, dragged != dragID, dragged.hasPrefix("linked-"),
-                                          let sourceKind = LinkedPanelKind(rawValue: String(dragged.dropFirst("linked-".count))) else { return false }
-                                    withAnimation(.easeInOut(duration: 0.2)) { model.panelLayout.moveLinked(sourceKind, to: side) }
-                                    return true
-                                } isTargeted: { targeted in
-                                    dropTargetPanel = targeted ? dragID : (dropTargetPanel == dragID ? nil : dropTargetPanel)
-                                }
+                    let visibleLinkedSet: Set<LinkedDockPanelKind> = {
+                        var set: Set<LinkedDockPanelKind> = [.main]
+                        if effectiveShowLinkedCoach { set.insert(.coach) }
+                        if !model.simpleFastMode && showSummaryScriptPanel {
+                            if model.panelLayout.isVisible(.summary) || (!model.panelLayout.isVisible(.script) && model.showTranslationKeywords) {
+                                set.insert(.summary)
+                            }
+                            if model.panelLayout.isVisible(.script) {
+                                set.insert(.script)
                             }
                         }
                         if model.perspective == .learning && showLearningCapturesPanel {
-                            LearningScreenCapturesPanel(model: model) {
-                                withAnimation(.easeInOut(duration: 0.18)) { showLearningCapturesPanel = false }
-                            }
-                            .frame(minWidth: 270, idealWidth: 320)
-                            .padding(.leading, 10)
+                            set.insert(.learningCaptures)
                         }
-                    }.frame(minHeight: 300)
-                } else {
-                    let allVisible = model.panelLayout.visibleSplitPanels(includeSummaryScript: effectiveShowSummary)
-                    let visiblePanels = model.simpleFastMode
-                        ? allVisible.filter { $0 == .stt || $0 == .translation }
-                        : allVisible
+                        if model.perspective != .presentation && showQuestionNotesPanel {
+                            set.insert(.questionNotes)
+                        }
+                        return set
+                    }()
+                    let linkedColumns = model.panelLayout.linkedDock.visibleColumns(including: visibleLinkedSet)
+                    let linkedStructureID = linkedColumns.map { $0.map(\.rawValue).joined(separator: "+") }.joined(separator: "|")
                     HSplitView {
-                        ForEach(Array(visiblePanels.enumerated()), id: \.element) { index, panel in
-                            let isFirst = index == 0
-                            let isLast = index == visiblePanels.count - 1
-                            let canHideThisPanel: Bool = {
-                                switch panel {
-                                case .stt: return model.panelLayout.canHide(.stt, includeCoach: !model.simpleFastMode)
-                                case .translation: return model.panelLayout.canHide(.translation, includeCoach: !model.simpleFastMode)
-                                case .coach: return model.panelLayout.canHide(.coach, includeCoach: true)
-                                case .summaryScript: return true
+                        ForEach(Array(linkedColumns.enumerated()), id: \.element) { colIdx, colPanels in
+                            let isFirst = colIdx == 0
+                            let isLast = colIdx == linkedColumns.count - 1
+                            let hasMain = colPanels.contains(.main)
+
+                            Group {
+                                if colPanels.count == 1, let only = colPanels.first {
+                                    linkedDockPanelView(only, visibleSet: visibleLinkedSet, isStacked: false)
+                                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                } else {
+                                    VSplitView {
+                                        ForEach(Array(colPanels.enumerated()), id: \.element) { rowIdx, panel in
+                                            linkedDockPanelView(panel, visibleSet: visibleLinkedSet, isStacked: true)
+                                                .padding(.top, rowIdx == 0 ? 0 : 8)
+                                                .padding(.bottom, rowIdx == colPanels.count - 1 ? 0 : 8)
+                                                .frame(minHeight: 160, maxHeight: .infinity)
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                                 }
-                            }()
-                            VStack(alignment: .leading, spacing: model.topHeaderCollapsed ? 4 : 6) {
-                                if !model.topHeaderCollapsed {
-                                    PanelReorderBar(
-                                        title: panel.title(in: model.uiLanguage),
-                                        icon: panel.icon,
-                                        dragPayload: panel.rawValue,
-                                        canMoveLeft: !isFirst,
-                                        canMoveRight: !isLast,
-                                        moveLeftHelp: model.t("panel.moveLeft"),
-                                        moveRightHelp: model.t("panel.moveRight"),
-                                        dragHelp: model.t("panel.dragHint"),
-                                        onMoveLeft: {
-                                            withAnimation(.easeInOut(duration: 0.2)) {
-                                                model.panelLayout.move(panel, by: -1, includeSummaryScript: effectiveShowSummary)
-                                            }
-                                        },
-                                        onMoveRight: {
-                                            withAnimation(.easeInOut(duration: 0.2)) {
-                                                model.panelLayout.move(panel, by: 1, includeSummaryScript: effectiveShowSummary)
-                                            }
-                                        },
-                                        extraActionIcon: (panel == .summaryScript && model.panelLayout.isVisible(.summary) && model.panelLayout.isVisible(.script)) ? "arrow.up.arrow.down" : nil,
-                                        extraActionHelp: panel == .summaryScript ? model.t("panel.swapVertical") : nil,
-                                        onExtraAction: panel == .summaryScript ? {
-                                            withAnimation(.easeInOut(duration: 0.2)) { model.panelLayout.toggleSummaryScriptOrder() }
-                                        } : nil,
-                                        hideHelp: "\(panel.title(in: model.uiLanguage)) 패널 숨기기",
-                                        onHide: canHideThisPanel ? {
-                                            withAnimation(.easeInOut(duration: 0.18)) {
-                                                switch panel {
-                                                case .stt: model.panelLayout.setVisible(.stt, false, includeCoach: !model.simpleFastMode)
-                                                case .translation: model.panelLayout.setVisible(.translation, false, includeCoach: !model.simpleFastMode)
-                                                case .coach: model.panelLayout.setVisible(.coach, false, includeCoach: true)
-                                                case .summaryScript: showSummaryScriptPanel = false
-                                                }
-                                            }
-                                        } : nil
-                                    )
-                                }
-                                splitPanelContent(for: panel)
                             }
-                            .frame(minWidth: panel == .summaryScript ? 280 : 220, idealWidth: panel == .summaryScript ? 360 : nil)
+                            .frame(minWidth: hasMain ? 420 : 270, idealWidth: hasMain ? nil : 340, minHeight: 300)
                             .padding(.leading, isFirst ? 0 : 10)
                             .padding(.trailing, isLast ? 0 : 10)
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.accentColor, lineWidth: dropTargetPanel == panel.rawValue ? 2 : 0))
-                            .dropDestination(for: String.self) { items, _ in
-                                dropTargetPanel = nil
-                                guard let payload = items.first,
-                                      let source = WorkspacePanelKind(rawValue: payload),
-                                      source != panel else { return false }
-                                withAnimation(.easeInOut(duration: 0.2)) {
-                                    model.panelLayout.move(source, to: panel)
-                                }
-                                return true
-                            } isTargeted: { targeted in
-                                dropTargetPanel = targeted ? panel.rawValue : (dropTargetPanel == panel.rawValue ? nil : dropTargetPanel)
+                        }
+                    }
+                    .id(linkedStructureID)
+                    .transaction { $0.animation = nil }
+                    .frame(minHeight: 300)
+                } else {
+                    let visibleSplitSet: Set<SplitDockPanelKind> = {
+                        var set = Set<SplitDockPanelKind>()
+                        if model.panelLayout.isVisible(.stt) { set.insert(.stt) }
+                        if model.panelLayout.isVisible(.translation) { set.insert(.translation) }
+                        if !model.simpleFastMode && model.panelLayout.isVisible(.coach) { set.insert(.coach) }
+                        if !model.simpleFastMode && showSummaryScriptPanel {
+                            if model.panelLayout.isVisible(.summary) || (!model.panelLayout.isVisible(.script) && model.showTranslationKeywords) {
+                                set.insert(.summary)
+                            }
+                            if model.panelLayout.isVisible(.script) {
+                                set.insert(.script)
                             }
                         }
                         if model.perspective == .learning && showLearningCapturesPanel {
-                            LearningScreenCapturesPanel(model: model) {
-                                withAnimation(.easeInOut(duration: 0.18)) { showLearningCapturesPanel = false }
-                            }
-                            .frame(minWidth: 270, idealWidth: 320)
-                            .padding(.leading, 10)
+                            set.insert(.learningCaptures)
                         }
-                    }.frame(minHeight: 260)
+                        if model.perspective != .presentation && showQuestionNotesPanel {
+                            set.insert(.questionNotes)
+                        }
+                        if !set.contains(.stt) && !set.contains(.translation) && !set.contains(.coach) {
+                            set.insert(.stt)
+                        }
+                        return set
+                    }()
+                    let splitColumns = model.panelLayout.splitDock.visibleColumns(including: visibleSplitSet)
+                    let splitStructureID = splitColumns.map { $0.map(\.rawValue).joined(separator: "+") }.joined(separator: "|")
+                    HSplitView {
+                        ForEach(Array(splitColumns.enumerated()), id: \.element) { colIdx, colPanels in
+                            let isFirst = colIdx == 0
+                            let isLast = colIdx == splitColumns.count - 1
+                            let isSideOnly = colPanels.allSatisfy { $0 == .summary || $0 == .script || $0 == .questionNotes || $0 == .learningCaptures }
+
+                            Group {
+                                if colPanels.count == 1, let only = colPanels.first {
+                                    splitDockPanelView(only, visibleSet: visibleSplitSet, isStacked: false)
+                                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                } else {
+                                    VSplitView {
+                                        ForEach(Array(colPanels.enumerated()), id: \.element) { rowIdx, panel in
+                                            splitDockPanelView(panel, visibleSet: visibleSplitSet, isStacked: true)
+                                                .padding(.top, rowIdx == 0 ? 0 : 8)
+                                                .padding(.bottom, rowIdx == colPanels.count - 1 ? 0 : 8)
+                                                .frame(minHeight: 160, maxHeight: .infinity)
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                }
+                            }
+                            .frame(minWidth: isSideOnly ? 270 : 220, idealWidth: isSideOnly ? 340 : nil)
+                            .padding(.leading, isFirst ? 0 : 10)
+                            .padding(.trailing, isLast ? 0 : 10)
+                        }
+                    }
+                    .id(splitStructureID)
+                    .transaction { $0.animation = nil }
+                    .frame(minHeight: 260)
                 }
-            }.padding(model.topHeaderCollapsed ? 8 : 14)
-                .overlay(alignment: .topTrailing) {
-                    // Floating non-shifting notification stack so transient errors/notices never push the STT panel up or down.
+            }.padding(.horizontal, model.topHeaderCollapsed ? 8 : 12)
+                .padding(.vertical, model.topHeaderCollapsed ? 6 : 8)
+                .overlay(alignment: .bottomTrailing) {
+                    // Bottom-right floating toast stack so notices never cover top toolbar buttons.
                     VStack(alignment: .trailing, spacing: 6) {
                         if let error = model.message {
                             HStack(spacing: 8) {
@@ -1013,7 +1215,7 @@ struct ContentView: View {
                         }
                     }
                     .frame(maxWidth: 540, alignment: .trailing)
-                    .padding(.top, model.topHeaderCollapsed ? 38 : 98)
+                    .padding(.bottom, 14)
                     .padding(.trailing, 16)
                 }
                 .background(WindowPrivacyController(hideFromScreenShare: model.hideFromScreenShare).allowsHitTesting(false))
@@ -1024,6 +1226,7 @@ struct ContentView: View {
                     switch next {
                     case .meeting:
                         showSummaryScriptPanel = true
+                        showQuestionNotesPanel = true
                     case .learning:
                         linkedConversationView = true
                         showSummaryScriptPanel = true
@@ -1061,10 +1264,7 @@ struct ContentView: View {
                         startedRequestedCapture = true
                         await model.startYouTube()
                     }
-                    while !Task.isCancelled {
-                        model.refreshInputDevices()
-                        try? await Task.sleep(for: .seconds(3))
-                    }
+                    model.refreshInputDevices()
                 }
             }
 
@@ -1167,7 +1367,7 @@ struct ContentView: View {
             Menu {
                 ForEach(AppPerspective.allCases) { item in
                     Button {
-                        withAnimation(.easeInOut(duration: 0.16)) { model.switchPerspective(item) }
+                        model.switchPerspective(item)
                     } label: {
                         if model.perspective == item {
                             Label(item.title, systemImage: "checkmark")

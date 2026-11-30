@@ -194,7 +194,7 @@ private final class SpeechAudioSink: @unchecked Sendable {
         let continuation = self.analyzerContinuation
         let targetFormat = self.analyzerTargetFormat
         if request == nil && continuation == nil {
-            if let copy = Self.copy(buffer) {
+            if let copy = AudioBufferUtilities.copy(buffer) {
                 pendingBuffers.append(copy)
                 if pendingBuffers.count > 25 { pendingBuffers.removeFirst() }
             }
@@ -202,7 +202,7 @@ private final class SpeechAudioSink: @unchecked Sendable {
         lock.unlock()
         if let request {
             request.append(buffer)
-        } else if let continuation, let copy = Self.copy(buffer) {
+        } else if let continuation, let copy = AudioBufferUtilities.copy(buffer) {
             convertQueue.async { [weak self] in
                 self?.deliverToAnalyzer(copy, continuation: continuation, targetFormat: targetFormat)
             }
@@ -240,19 +240,6 @@ private final class SpeechAudioSink: @unchecked Sendable {
 
     func resetHealth() { lock.lock(); lastBuffer = Date(); lastVoice = .distantPast; lock.unlock() }
     func health() -> (buffer: Date, voice: Date) { lock.lock(); defer { lock.unlock() }; return (lastBuffer, lastVoice) }
-
-    private static func copy(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
-        guard let copy = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: buffer.frameLength) else { return nil }
-        copy.frameLength = buffer.frameLength
-        let source = UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList)
-        let target = UnsafeMutableAudioBufferListPointer(copy.mutableAudioBufferList)
-        for (input, output) in zip(source, target) {
-            if let from = input.mData, let to = output.mData {
-                memcpy(to, from, Int(min(input.mDataByteSize, output.mDataByteSize)))
-            }
-        }
-        return copy
-    }
 }
 
 @MainActor
@@ -270,6 +257,9 @@ final class SpeechCapture {
     private var watchdog: Task<Void, Never>?
     private var recovery: Task<Void, Never>?
     private var routeObserver: NSObjectProtocol?
+    private var expectedAudioFormat: AVAudioFormat?
+    private var expectedInputDeviceID: AudioDeviceID = 0
+    private var explicitInputDeviceSelected = false
     private var audioStartedAt = Date.distantPast
     private var generation = UUID()
     private var tapped = false
@@ -338,8 +328,24 @@ final class SpeechCapture {
                 if self.recovery == nil && self.hardRetryCount > 0 && now.timeIntervalSince(self.lastHardRetryAt) > 20 {
                     self.hardRetryCount = 0
                 }
-                if !self.externalAudio && !self.sink.isMuted && now.timeIntervalSince(health.buffer) > 4 {
-                    self.recoverHard(reason: "마이크 입력이 중단되어 재연결 중", rebuildAudio: true)
+                if !self.externalAudio, let expectedFormat = self.expectedAudioFormat {
+                    let snapshot = AudioInputDevices.routeSnapshot(
+                        engine: self.engine,
+                        expectedFormat: expectedFormat,
+                        expectedDeviceID: self.expectedInputDeviceID,
+                        explicitDeviceSelected: self.explicitInputDeviceSelected,
+                        lastBufferAt: health.buffer,
+                        isMuted: self.sink.isMuted,
+                        startedAt: self.audioStartedAt
+                    )
+                    if AudioInputDevices.needsRouteReconnect(snapshot, now: now, maxStallSeconds: 4.0) {
+                        self.recoverHard(reason: "마이크 입력이 중단되거나 경로가 변경되어 재연결 중", rebuildAudio: true)
+                    } else if self.recovery == nil && now.timeIntervalSince(self.lastResult) > 15 && health.voice > self.lastResult {
+                        // Music, ambient sound, or a stalled on-device task: softly cycle recognition without ever killing listening.
+                        self.recoverSoft(reason: "음성 인식 세션 재동기화 중", delay: nil)
+                    } else if self.recovery == nil && now.timeIntervalSince(health.voice) > 6 {
+                        self.onStatus?("마이크 입력 중 · 음성 대기 (입력 장치를 확인하세요)")
+                    }
                 } else if self.recovery == nil && now.timeIntervalSince(self.lastResult) > 15 && health.voice > self.lastResult {
                     // Music, ambient sound, or a stalled on-device task: softly cycle recognition without ever killing listening.
                     self.recoverSoft(reason: "음성 인식 세션 재동기화 중", delay: nil)
@@ -360,7 +366,7 @@ final class SpeechCapture {
 
     private func startAudio() throws {
         if externalAudio { sink.resetHealth(); return }
-        let configured: (engine: AVAudioEngine, format: AVAudioFormat)
+        let configured: (engine: AVAudioEngine, format: AVAudioFormat, deviceID: AudioDeviceID)
         do {
             configured = try AudioInputDevices.configuredEngine(uid: inputDeviceUID)
         } catch {
@@ -372,6 +378,9 @@ final class SpeechCapture {
         engine = configured.engine
         let input = engine.inputNode
         let format = configured.format
+        expectedAudioFormat = format
+        expectedInputDeviceID = configured.deviceID
+        explicitInputDeviceSelected = !inputDeviceUID.isEmpty
         let sink = sink, analyzer = speakerAnalyzer, recorder = onAudioBuffer
         input.installTap(onBus: 0, bufferSize: 512, format: format) { buffer, _ in
             sink.append(buffer)
@@ -386,20 +395,26 @@ final class SpeechCapture {
         engine.prepare()
         try engine.start()
         let startedEngine = engine
+        let expectedDeviceID = configured.deviceID
+        let explicitDevice = explicitInputDeviceSelected
         audioStartedAt = Date()
         routeObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: startedEngine, queue: nil) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.active, self.engine === startedEngine else { return }
                 // USB microphones (e.g. Logitech C930c) and Bluetooth devices commonly emit an initial
                 // IOUnit configuration-change notification ~50-200ms after start while running normally.
-                try? await Task.sleep(for: .milliseconds(250))
+                try? await Task.sleep(for: .milliseconds(350))
                 guard self.active, self.engine === startedEngine else { return }
-                if Date().timeIntervalSince(self.audioStartedAt) < 1.5 && startedEngine.isRunning {
-                    return
-                }
-                if startedEngine.isRunning && Date().timeIntervalSince(self.sink.health().buffer) < 1.0 {
-                    return
-                }
+                let snapshot = AudioInputDevices.routeSnapshot(
+                    engine: startedEngine,
+                    expectedFormat: format,
+                    expectedDeviceID: expectedDeviceID,
+                    explicitDeviceSelected: explicitDevice,
+                    lastBufferAt: self.sink.health().buffer,
+                    isMuted: self.sink.isMuted,
+                    startedAt: self.audioStartedAt
+                )
+                guard AudioInputDevices.needsRouteReconnect(snapshot, maxStallSeconds: 1.2) else { return }
                 self.recoverHard(reason: "오디오 입력 경로가 변경되어 재연결 중", rebuildAudio: true)
             }
         }

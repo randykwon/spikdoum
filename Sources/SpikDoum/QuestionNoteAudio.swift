@@ -26,7 +26,7 @@ final class QuestionAudioClipRecorder: @unchecked Sendable {
         var samples: [Float]
     }
 
-    private let queue = DispatchQueue(label: "SpikDoum.QuestionClipRecorder", qos: .utility)
+    private let queue = DispatchQueue(label: "SpikDoum.QuestionClipRecorder", qos: .userInitiated)
     private var converters: [Source: (format: AVAudioFormat, converter: AVAudioConverter)] = [:]
     private var ringChunks: [Chunk] = []
     private var ringSampleCount: Int = 0
@@ -38,7 +38,7 @@ final class QuestionAudioClipRecorder: @unchecked Sendable {
     private var standaloneEngine: AVAudioEngine?
 
     func append(_ buffer: AVAudioPCMBuffer, source: Source) {
-        guard buffer.frameLength > 0, let copy = Self.copyBuffer(buffer) else { return }
+        guard let copy = AudioBufferUtilities.copy(buffer) else { return }
         let now = Date()
         queue.async { [weak self] in
             self?.consume(copy, source: source, arrivedAt: now)
@@ -67,7 +67,7 @@ final class QuestionAudioClipRecorder: @unchecked Sendable {
     /// Starts dedicated recording for an ongoing audience question, automatically prepending `preRollSeconds`
     /// from the rolling ring buffer so the first words are never cut off.
     /// If main STT capture is not running (`useStandaloneMic == true`), attaches a lightweight mic tap.
-    func startManualRecording(preRollSeconds: Double = 2.0, useStandaloneMic: Bool = false) throws {
+    func startManualRecording(preRollSeconds: Double = 2.0, useStandaloneMic: Bool = false, inputDeviceUID: String = "") throws {
         var engineError: Error?
         queue.sync {
             let now = Date()
@@ -79,12 +79,18 @@ final class QuestionAudioClipRecorder: @unchecked Sendable {
         }
         if useStandaloneMic {
             do {
-                let engine = AVAudioEngine()
-                let input = engine.inputNode
-                let format = input.outputFormat(forBus: 0)
-                guard format.channelCount > 0, format.sampleRate > 0 else {
-                    throw NSError(domain: "SpikDoum.QuestionRecorder", code: 1, userInfo: [NSLocalizedDescriptionKey: "사용 가능한 마이크 입력을 찾지 못했습니다."])
+                let effectiveUID: String
+                if !inputDeviceUID.isEmpty,
+                   let available = try? AudioInputDevices.list(),
+                   AudioInputDevices.effectiveSelection(preferredUID: inputDeviceUID, available: available).fellBackToDefault {
+                    effectiveUID = ""
+                } else {
+                    effectiveUID = inputDeviceUID
                 }
+                let configured = try AudioInputDevices.configuredEngine(uid: effectiveUID)
+                let engine = configured.engine
+                let input = engine.inputNode
+                let format = configured.format
                 input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
                     self?.append(buffer, source: .mic)
                 }
@@ -92,6 +98,10 @@ final class QuestionAudioClipRecorder: @unchecked Sendable {
                 try engine.start()
                 queue.sync { self.standaloneEngine = engine }
             } catch {
+                queue.sync {
+                    self.manualActive = false
+                    self.manualSamples.removeAll()
+                }
                 engineError = error
             }
         }
@@ -170,32 +180,146 @@ final class QuestionAudioClipRecorder: @unchecked Sendable {
 
     // MARK: - Question Detection Heuristic (Unit-Testable)
 
-    /// Detects whether a newly spoken utterance during a presentation is likely an audience question.
+    private static let trivialFillerQuestions: Set<String> = [
+        "진짜", "정말", "그래", "맞지", "맞죠", "응", "뭐", "어", "왜", "네", "예", "어때",
+        "really", "right", "okay", "ok", "huh", "what", "you know", "isnt it", "yes", "no", "sure", "see", "yeah", "alright",
+        "そう", "本当", "マジ", "え", "はい",
+        "真的吗", "是吗", "对吗", "好吗"
+    ]
+
+    private static let strongKoreanQuestionMarkers: [String] = [
+        "질문이 있", "질문 있", "질문 드", "질문 하나", "궁금한", "궁금합니다", "궁금해요", "궁금해서",
+        "여쭤", "알 수 있을까요", "알려주실", "설명해 주실", "공유해 주실", "확인해 주실",
+        "어떻게 되나요", "어떻게 할까요", "어떻게 생각", "어떻게 보시", "어떨까요",
+        "인가요", "건가요", "일까요", "할까요", "있나요", "있을까요", "있으신가요",
+        "되나요", "될까요", "인지요", "맞나요", "맞을까요", "가능할까요", "가능한가요",
+        "괜찮을까요", "어떠신가요", "어디까지", "언제쯤", "언제까지", "얼마나 걸", "무엇인가요",
+        "뭔가요", "왜 그런가요", "왜 그런지", "누가 담당", "어느 정도", "몇 시", "몇 분"
+    ]
+
+    private static let strongEnglishInterrogatives: [String] = [
+        "can you ", "could you ", "would you ", "will you ", "shall we ",
+        "do you ", "does ", "did you ", "did we ", "are you ", "are we ", "are there ",
+        "is there ", "is it ", "is this ", "is that ", "have you ", "have we ", "has ",
+        "should we ", "should i ", "can we ", "could we ",
+        "what is ", "what are ", "what was ", "what's ", "what do ", "what does ", "what about ", "what if ",
+        "how do ", "how does ", "how did ", "how can ", "how could ", "how would ", "how many ", "how much ", "how long ", "how about ", "how's ",
+        "why is ", "why are ", "why did ", "why do ", "why would ",
+        "when is ", "when are ", "when will ", "when do ", "when can ",
+        "where is ", "where are ", "where do ", "where can ",
+        "who is ", "who will ", "who can ", "which ",
+        "my question", "quick question", "i have a question", "one question",
+        "any thoughts on", "wondering if", "wondering whether", "curious about", "curious if"
+    ]
+
+    private static let strongJapaneseQuestionMarkers: [String] = [
+        "でしょうか", "ですか", "ますか", "質問", "教えていただけ", "いかがでしょう", "どうでしょう", "確認できますか"
+    ]
+
+    private static let strongChineseQuestionMarkers: [String] = [
+        "请问", "想问", "有没有", "能不能", "可以吗", "是不是", "为什么", "怎么", "吗", "呢"
+    ]
+
+    /// Detects whether a newly spoken utterance during a presentation or conversation is likely a question.
+    /// Backwards-compatible overload defaulting to `.presentation`.
     static func isLikelyQuestion(_ rawText: String, sourceTag: String?, inQAMode: Bool) -> Bool {
+        isLikelyQuestion(rawText, sourceTag: sourceTag, inQAMode: inQAMode, perspective: .presentation)
+    }
+
+    /// Perspective-aware multilingual question detector supporting Presentation, Meeting, Standard, and Online Learning modes.
+    static func isLikelyQuestion(
+        _ rawText: String,
+        sourceTag: String?,
+        inQAMode: Bool,
+        perspective: AppPerspective
+    ) -> Bool {
         let text = TranslationPolicy.displayText(strippingSourceTag: rawText)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.count >= 6 else { return false }
 
-        // In Google Meet / Zoom / Teams presentations, remote audience speech comes over [Mac 재생음].
-        // Any substantive audience utterance (>10 chars) during a presentation is worth capturing as a question/comment!
-        if sourceTag == "Mac 재생음" && text.count >= 10 {
+        // Reject trivial 1-2 word conversational fillers ("Really?", "Right?", "진짜?", "맞지?").
+        let normalizedCore = text
+            .lowercased()
+            .trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters).union(.symbols))
+            .replacingOccurrences(of: "'", with: "")
+        if trivialFillerQuestions.contains(normalizedCore) {
+            return false
+        }
+
+        // In Presentation Mode, remote audience speech over [Mac 재생음] is an interruption/question during the talk.
+        if perspective == .presentation && sourceTag == "Mac 재생음" && text.count >= 10 {
             return true
         }
 
-        let lower = text.lowercased()
         if text.contains("?") || text.contains("？") {
+            return normalizedCore.count >= 4
+        }
+
+        if matchesStrongInterrogative(text) {
             return true
         }
 
-        // Only auto-capture microphone utterances without '?' when in Q&A mode or clearly interrogative.
-        let koreanMarkers = ["질문", "궁금", "여쭤", "어떻게", "무엇", "왜 ", "인가요", "할까요", "있나요", "되나요", "인지요", "알 수 있을까요", "설명해"]
-        let englishStarts = ["how ", "what ", "why ", "when ", "where ", "who ", "which ", "can you ", "could you ", "would you ", "do you ", "does ", "did ", "is there ", "are there ", "have you ", "my question"]
-
-        if inQAMode {
-            if koreanMarkers.contains(where: { lower.contains($0) }) { return true }
-            if englishStarts.contains(where: { lower.hasPrefix($0) || lower.contains(" " + $0) }) { return true }
+        // In Presentation Q&A mode, also allow broader interrogative cues.
+        if perspective == .presentation && inQAMode {
+            let lower = text.lowercased()
+            let looseKorean = ["질문", "궁금", "여쭤", "어떻게", "무엇", "왜 ", "설명해"]
+            let looseEnglish = ["how ", "what ", "why ", "when ", "where ", "who ", "which "]
+            if looseKorean.contains(where: { lower.contains($0) }) { return true }
+            if looseEnglish.contains(where: { lower.hasPrefix($0) || lower.contains(" " + $0) }) { return true }
         }
         return false
+    }
+
+    private static func matchesStrongInterrogative(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        if strongKoreanQuestionMarkers.contains(where: { lower.contains($0) }) {
+            return true
+        }
+        if strongJapaneseQuestionMarkers.contains(where: { lower.contains($0) }) {
+            return true
+        }
+        if text.count >= 8 && strongChineseQuestionMarkers.contains(where: { lower.contains($0) }) {
+            return true
+        }
+        // Check English interrogatives at sentence/clause boundaries so statements like "That is what is needed" don't false-trigger.
+        let clauses = lower
+            .components(separatedBy: CharacterSet(charactersIn: ".!?\n;"))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let leadIns = ["so ", "and ", "but ", "um ", "uh ", "well ", "hey ", "actually ", "sorry ", "excuse me "]
+        for clause in clauses {
+            var candidate = clause
+            for lead in leadIns where candidate.hasPrefix(lead) {
+                candidate = String(candidate.dropFirst(lead.count)).trimmingCharacters(in: .whitespaces)
+            }
+            if strongEnglishInterrogatives.contains(where: { candidate.hasPrefix($0) }) {
+                return true
+            }
+            if candidate.contains(", can you ") || candidate.contains(", could you ") || candidate.contains(", would you ")
+                || candidate.contains(", do you ") || candidate.contains(", what ") || candidate.contains(", how ") {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Extracts the clean question portion when a long span mixes a statement and a trailing question.
+    static func extractFocusedQuestionText(_ rawText: String) -> String {
+        let cleaned = TranslationPolicy.displayText(strippingSourceTag: rawText)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cleaned.count > 140 else { return cleaned }
+        let parts = cleaned
+            .replacingOccurrences(of: "? ", with: "?\n")
+            .replacingOccurrences(of: "？ ", with: "？\n")
+            .replacingOccurrences(of: ". ", with: ".\n")
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let matching = parts.filter { $0.contains("?") || $0.contains("？") || matchesStrongInterrogative($0) }
+        if !matching.isEmpty {
+            return matching.suffix(2).joined(separator: " ")
+        }
+        return cleaned
     }
 
     // MARK: - Internal Audio Processing
@@ -317,44 +441,10 @@ final class QuestionAudioClipRecorder: @unchecked Sendable {
     }
 
     private func convertToMono(_ buffer: AVAudioPCMBuffer, source: Source) -> [Float]? {
-        let converter: AVAudioConverter
-        if let existing = converters[source], existing.format == buffer.format {
-            converter = existing.converter
-        } else {
-            guard let created = AVAudioConverter(from: buffer.format, to: Self.canonicalFormat) else { return nil }
-            converters[source] = (buffer.format, created)
-            converter = created
-        }
-        let ratio = Self.sampleRate / max(1, buffer.format.sampleRate)
-        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio + 64)
-        guard let output = AVAudioPCMBuffer(pcmFormat: Self.canonicalFormat, frameCapacity: capacity) else { return nil }
-        var supplied = false
-        var error: NSError?
-        converter.convert(to: output, error: &error) { _, status in
-            if supplied { status.pointee = .noDataNow; return nil }
-            supplied = true; status.pointee = .haveData; return buffer
-        }
-        guard error == nil, output.frameLength > 0, let channel = output.floatChannelData?[0] else { return nil }
-        var result = [Float]()
-        result.reserveCapacity(Int(output.frameLength))
-        for i in 0..<Int(output.frameLength) {
-            let s = channel[i]
-            result.append(s.isFinite ? max(-1.0, min(1.0, s)) : 0)
-        }
-        return result
-    }
-
-    private static func copyBuffer(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
-        guard let copy = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: buffer.frameLength) else { return nil }
-        copy.frameLength = buffer.frameLength
-        let src = UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList)
-        let dst = UnsafeMutableAudioBufferListPointer(copy.mutableAudioBufferList)
-        for (input, output) in zip(src, dst) {
-            if let from = input.mData, let to = output.mData {
-                memcpy(to, from, Int(min(input.mDataByteSize, output.mDataByteSize)))
-            }
-        }
-        return copy
+        var entry = converters[source]
+        let samples = AudioBufferUtilities.convertToMonoFloat(buffer, targetFormat: Self.canonicalFormat, cached: &entry)
+        converters[source] = entry
+        return samples
     }
 }
 

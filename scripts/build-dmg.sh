@@ -31,11 +31,27 @@ if [[ -z "$LOCAL_SIGN" ]]; then
         LOCAL_SIGN="SpikDoum Dev"
     elif security find-identity -v -p codesigning | grep -Fq '"SpeakHelper Dev"'; then
         LOCAL_SIGN="SpeakHelper Dev"
+    elif APPLE_DEV="$(security find-identity -v -p codesigning | grep -m1 'Apple Development:' | sed -E 's/.*"([^"]+)".*/\1/')" && [[ -n "$APPLE_DEV" ]]; then
+        LOCAL_SIGN="$APPLE_DEV"
     else
         LOCAL_SIGN="-"
+        echo "경고: 유효한 코드 서명 인증서가 없어 임시 서명(-)을 사용합니다. ./scripts/setup-signing.sh 로 인증서를 1회 설정하면 리빌드 시 권한이 유지됩니다." >&2
     fi
 fi
-codesign --force --deep --sign "$LOCAL_SIGN" "$APP"
+
+echo "Signing local app for TCC stability with: $LOCAL_SIGN"
+xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
+find "$APP/Contents/Resources" -type f | while read -r f; do
+    if file -b "$f" | grep -q "Mach-O"; then
+        codesign --force --sign "$LOCAL_SIGN" "$f"
+    fi
+done
+find "$APP/Contents/Resources" -type d -name "*.framework" | while read -r fw; do
+    codesign --force --sign "$LOCAL_SIGN" "$fw"
+done
+codesign --force --sign "$LOCAL_SIGN" "$APP/Contents/MacOS/SpikDoum"
+codesign --force --sign "$LOCAL_SIGN" "$APP"
+codesign --verify --deep --strict "$APP"
 
 # Stage a clean, portable copy for distribution on other Macs
 STAGING_DIR="$(mktemp -d "${TMPDIR:-/tmp}/SpikDoum-dmg.XXXXXX")"

@@ -763,9 +763,7 @@ struct LinkedConversationView: View {
                             }
                             .frame(height: 8)
                             .contentShape(Rectangle())
-                            .onHover { hovering in
-                                if hovering { NSCursor.resizeUpDown.push() } else { NSCursor.pop() }
-                            }
+                            .verticalResizeHoverCursor()
                             .gesture(
                                 DragGesture(minimumDistance: 1)
                                     .onChanged { value in

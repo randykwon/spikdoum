@@ -82,11 +82,29 @@ struct LeftEdgeMouseMonitor: NSViewRepresentable {
         var onMouseExitedWindow: (() -> Void)?
         private var trackingAreaRef: NSTrackingArea?
 
+        deinit {
+            if let existing = trackingAreaRef {
+                removeTrackingArea(existing)
+                trackingAreaRef = nil
+            }
+            onMouseExitedWindow = nil
+        }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            super.viewWillMove(toWindow: newWindow)
+            if newWindow == nil, let existing = trackingAreaRef {
+                removeTrackingArea(existing)
+                trackingAreaRef = nil
+            }
+        }
+
         override func updateTrackingAreas() {
             super.updateTrackingAreas()
             if let existing = trackingAreaRef {
                 removeTrackingArea(existing)
+                trackingAreaRef = nil
             }
+            guard window != nil else { return }
             let options: NSTrackingArea.Options = [
                 .mouseEnteredAndExited,
                 .activeInKeyWindow,
@@ -112,6 +130,13 @@ struct LeftEdgeMouseMonitor: NSViewRepresentable {
 
         init(parent: LeftEdgeMouseMonitor) {
             self.parent = parent
+        }
+
+        deinit {
+            hideTask?.cancel()
+            if let monitor = eventMonitor {
+                NSEvent.removeMonitor(monitor)
+            }
         }
 
         func attach(to view: NSView) {

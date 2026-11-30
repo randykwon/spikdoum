@@ -99,8 +99,8 @@ struct WindowPrivacyController: NSViewRepresentable {
 
     private func apply(to view: NSView, coordinator: Coordinator) {
         let hide = hideFromScreenShare
-        DispatchQueue.main.async {
-            guard let window = view.window else { return }
+        DispatchQueue.main.async { [weak view, weak coordinator] in
+            guard let window = view?.window, let coordinator else { return }
             coordinator.lastWindow = window
             coordinator.lastApplied = hide
             let desired: NSWindow.SharingType = hide ? .none : .readOnly
