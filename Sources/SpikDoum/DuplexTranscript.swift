@@ -1,7 +1,7 @@
 import Foundation
 
 struct DuplexTranscript {
-    struct Part { var source: String; var start: Int; var text: String }
+    struct Part { var id: UUID = UUID(); var source: String; var start: Int; var text: String }
     private var snapshots: [String: String] = [:]
     private var parts: [Part] = []
     mutating func update(source: String, text: String) -> String {
@@ -23,6 +23,12 @@ struct DuplexTranscript {
         }
         snapshots[source] = text
         return rendered
+    }
+    func latestPart(for source: String) -> Part? {
+        parts.last(where: { $0.source == source })
+    }
+    var lastPart: Part? {
+        parts.last
     }
     var rendered: String {
         parts.map { "[\($0.source)] \($0.text)" }.joined(separator: "\n")

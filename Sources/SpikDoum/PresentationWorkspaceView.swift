@@ -29,6 +29,7 @@ struct PresentationWorkspaceView: View {
     @AppStorage("presentationCueCardLanguageFilterV1") private var cueCardLanguageFilterRaw: String = CueCardLanguageFilter.all.rawValue
     @AppStorage("presentationCueCardTrackSpeechV1") private var cueCardTrackSpeech: Bool = true
     @AppStorage("presentationUpcomingHighlightsOpenV1") private var showUpcomingHighlights: Bool = true
+    @AppStorage("presentationUpcomingHighlightsHiddenV1") private var hideUpcomingHighlightsPanel: Bool = false
     @AppStorage("presentationFlowPanelVisibleV1") private var showFlowPanel: Bool = true
 
     private var cueCardSpacingMode: CueCardSpacingMode {
@@ -58,7 +59,7 @@ struct PresentationWorkspaceView: View {
     }
 
     private var session: PresentationSession { model.activePresentation }
-    private var cards: [PresentationCueCard] { PresentationNotesParser.parse(session.notesMarkdown) }
+    private var cards: [PresentationCueCard] { model.presentationRenderCache.cards(for: session.notesMarkdown) }
     private var activeIndex: Int {
         guard !cards.isEmpty else { return 0 }
         return min(max(0, session.activeCardIndex), cards.count - 1)
@@ -114,8 +115,12 @@ struct PresentationWorkspaceView: View {
 
             if session.inQAMode {
                 presentationQADockWorkspace
+                    .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                    .layoutPriority(1)
             } else {
                 presentationNormalDockWorkspace
+                    .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                    .layoutPriority(1)
             }
         }
         .onAppear {
@@ -155,19 +160,6 @@ struct PresentationWorkspaceView: View {
     // MARK: - Top Control Header + Traffic-Light Pace Bar
 
     private var presenterControlHeader: some View {
-        let targetSecs = session.targetSeconds
-        let elapsed = session.elapsedSeconds
-        let remaining = targetSecs - elapsed
-        let isOvertime = remaining < 0
-        let remainingRatio = targetSecs > 0 ? max(0, remaining / targetSecs) : 0
-        let progress = targetSecs > 0 ? min(1.0, elapsed / targetSecs) : 0
-
-        let paceColor: Color = {
-            if isOvertime || remaining <= 60 { return .red }
-            if remainingRatio <= 0.20 || remaining <= 180 { return .orange }
-            return .green
-        }()
-
         let paceMetrics = SpeakingPaceCalculator.calculate(
             spans: model.current?.transcriptSpans ?? [],
             referenceDate: Date()
@@ -192,7 +184,7 @@ struct PresentationWorkspaceView: View {
                         } label: {
                             Label("타이머 초기화", systemImage: "arrow.counterclockwise")
                         }
-                        .disabled(session.elapsedSeconds == 0 && !model.presentationTimerRunning)
+                        .disabled(session.elapsedSeconds == 0 && model.presentationClock.elapsedSeconds == 0 && !model.presentationTimerRunning)
                     }
                     Divider()
                     Section("발표 목표 시간") {
@@ -215,19 +207,10 @@ struct PresentationWorkspaceView: View {
                         }
                     }
                 } label: {
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(model.presentationTimerRunning ? paceColor : Color.secondary.opacity(0.4))
-                            .frame(width: 7, height: 7)
-                        Text(formatClock(remaining))
-                            .font(.system(size: 15, weight: .bold, design: .monospaced))
-                            .foregroundStyle(isOvertime ? .red : (model.presentationTimerRunning ? paceColor : .primary))
-                        Text("/ \(session.targetMinutes)분")
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal, 8).padding(.vertical, 3)
-                    .background((isOvertime ? Color.red : paceColor).opacity(0.11), in: RoundedRectangle(cornerRadius: 7))
+                    PresentationCountdownClockPill(
+                        clock: model.presentationClock,
+                        targetMinutes: session.targetMinutes
+                    )
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
@@ -561,52 +544,15 @@ struct PresentationWorkspaceView: View {
                 powerPointRemoteBar
             }
 
-            // Thin Traffic-Light Pace Progress Line (+ Optional Section Details when Expanded)
-            VStack(spacing: 3) {
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.secondary.opacity(0.14))
-                        Capsule()
-                            .fill(paceColor.gradient)
-                            .frame(width: max(4, geo.size.width * progress))
-                            .animation(.easeInOut(duration: 0.35), value: progress)
-                    }
-                }
-                .frame(height: 3.5)
-                .help("발표 목표 시간 진행률 (우측 ▾ 버튼으로 상세 경과·섹션 시간 표시)")
-
-                if headerExpanded {
-                    HStack(spacing: 12) {
-                        Text(isOvertime ? "목표 시간 초과 (+\(formatDuration(abs(remaining))))" : "경과 \(formatDuration(elapsed)) · 남은 시간 \(formatDuration(remaining))")
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(isOvertime ? .red : .secondary)
-
-                        if let card = activeCard {
-                            let cardSpent = session.sectionElapsed[card.id] ?? 0
-                            if let planned = card.targetSeconds {
-                                let cardRemaining = planned - cardSpent
-                                Text("현재 섹션 ‘\(card.title)’: \(formatDuration(cardSpent)) / \(formatDuration(planned)) (\(cardRemaining >= 0 ? "여유 \(formatDuration(cardRemaining))" : "초과 +\(formatDuration(abs(cardRemaining)))"))")
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(cardRemaining < 0 ? .orange : .secondary)
-                                    .lineLimit(1)
-                            } else {
-                                Text("현재 섹션 ‘\(card.title)’: \(formatDuration(cardSpent))")
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                        }
-
-                        Spacer()
-
-                        if !session.checklist.isEmpty {
-                            Text("필수 포인트 \(checkedCount)/\(session.checklist.count)")
-                                .font(.caption2.bold())
-                                .foregroundStyle(checkedCount == session.checklist.count ? .green : .purple)
-                        }
-                    }
-                }
-            }
+            // Isolated Traffic-Light Pace Progress Line (only this leaf redraws every 1s)
+            PresentationPaceProgressSection(
+                clock: model.presentationClock,
+                targetMinutes: session.targetMinutes,
+                headerExpanded: headerExpanded,
+                activeCard: activeCard,
+                checklistDone: checkedCount,
+                checklistTotal: session.checklist.count
+            )
         }
         .padding(.horizontal, 9)
         .padding(.vertical, headerExpanded ? 8 : 6)
@@ -958,10 +904,15 @@ struct PresentationWorkspaceView: View {
 
             if editingNotes {
                 notesEditorView
+                    .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                    .layoutPriority(1)
             } else {
                 cueCardPresentationView(fontBinding: fontBinding)
+                    .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                    .layoutPriority(1)
             }
         }
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
     }
 
     private var notesEditorView: some View {
@@ -1020,10 +971,14 @@ struct PresentationWorkspaceView: View {
             TextEditor(text: notesBinding)
                 .font(.system(size: 14, design: .monospaced))
                 .scrollContentBackground(.hidden)
+                .scrollIndicators(.visible)
                 .padding(10)
+                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                .layoutPriority(1)
                 .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
                 .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.2)))
         }
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
     }
 
     private func displayCardChipTitle(for card: PresentationCueCard) -> String {
@@ -1104,34 +1059,15 @@ struct PresentationWorkspaceView: View {
     }
 
     private func cueCardPresentationView(fontBinding: Binding<Double>) -> some View {
-        let preparedCorpus: CueCardSpeechTracker.PreparedCorpus = {
-            guard cueCardTrackSpeech, let convo = model.displayConversation else {
-                return CueCardSpeechTracker.prepareCorpus("")
-            }
-            let text = CueCardSpeechTracker.presenterSpokenCorpus(
-                transcript: convo.transcript,
-                spans: convo.transcriptSpans,
-                translations: convo.translations,
-                liveInterim: nil
-            )
-            return CueCardSpeechTracker.prepareCorpus(text)
-        }()
         let autoMentioned = session.resolvedAutoMentionedCues
         let manualOverrides = session.resolvedSpokenCueOverrides
-        let coverageByCardID: [String: CueCardCoverageSummary] = {
-            guard cueCardTrackSpeech else { return [:] }
-            var map: [String: CueCardCoverageSummary] = [:]
-            map.reserveCapacity(cards.count)
-            for card in cards {
-                map[card.id] = CueCardSpeechTracker.evaluate(
-                    card: card,
-                    corpus: preparedCorpus,
-                    autoMentioned: autoMentioned,
-                    manualOverrides: manualOverrides
-                )
-            }
-            return map
-        }()
+        let coverageByCardID = model.presentationRenderCache.coverageByCardID(
+            markdown: session.notesMarkdown,
+            conversation: model.displayConversation,
+            autoMentioned: autoMentioned,
+            manualOverrides: manualOverrides,
+            trackSpeech: cueCardTrackSpeech
+        )
         let mentionedCardCount = cards.filter { coverageByCardID[$0.id]?.isCardMentioned == true }.count
         let unmentionedCardCount = max(0, cards.count - mentionedCardCount)
         let displayedStripCards: [PresentationCueCard] = {
@@ -1198,7 +1134,7 @@ struct PresentationWorkspaceView: View {
 
             // Main High-Readability Cue Card Surface
             if let card = activeCard {
-                let formatted = CueCardReadabilityFormatter.format(card)
+                let formatted = model.presentationRenderCache.formattedCard(for: card, in: session.notesMarkdown)
                 let coverage: CueCardCoverageSummary? = cueCardTrackSpeech ? coverageByCardID[card.id] : nil
                 let cardStatus = coverage?.cardStatus ?? .unmentioned
                 let isCardMentioned = cardStatus == .mentioned
@@ -1263,13 +1199,11 @@ struct PresentationWorkspaceView: View {
                         }
 
                         if let planned = card.targetSeconds {
-                            let spent = session.sectionElapsed[card.id] ?? 0
-                            let over = spent > planned
-                            Label("\(formatDuration(spent)) / \(formatDuration(planned))", systemImage: "clock")
-                                .font(.caption2.monospacedDigit().bold())
-                                .padding(.horizontal, 7).padding(.vertical, 3)
-                                .background((over ? Color.orange : Color.secondary).opacity(0.11), in: Capsule())
-                                .foregroundStyle(over ? .orange : .secondary)
+                            PresentationCardElapsedBadge(
+                                clock: model.presentationClock,
+                                cardID: card.id,
+                                plannedSeconds: planned
+                            )
                         } else if formatted.estimatedReadSeconds >= 5 {
                             Label("예상 ~\(formatEstimatedReadTime(formatted.estimatedReadSeconds))", systemImage: "timer")
                                 .font(.caption2.monospacedDigit())
@@ -1432,6 +1366,7 @@ struct PresentationWorkspaceView: View {
                                         cueCardFocusMode = false
                                         cueCardTrackSpeech = true
                                         showOnlyUnmentionedCues = false
+                                        hideUpcomingHighlightsPanel = false
                                     }
                                     .controlSize(.small)
                                 }
@@ -1478,6 +1413,17 @@ struct PresentationWorkspaceView: View {
                                     .toggleStyle(.switch)
                                     .controlSize(.small)
                                     .font(.caption)
+
+                                Toggle(
+                                    "다음 장 하이라이트 패널 표시",
+                                    isOn: Binding(
+                                        get: { !hideUpcomingHighlightsPanel },
+                                        set: { hideUpcomingHighlightsPanel = !$0 }
+                                    )
+                                )
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
+                                .font(.caption)
 
                                 Divider()
 
@@ -1600,12 +1546,17 @@ struct PresentationWorkspaceView: View {
                             )
                             .padding(.horizontal, spacing.cardPadding)
                             .padding(.vertical, 10)
+                            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                            .layoutPriority(1)
                             .transaction { $0.animation = nil }
                         } else {
                     // Scrollable Card Body with Comfortable Measure (clean card-unit coverage without per-line noise)
                     ScrollViewReader { bodyProxy in
-                        ScrollView {
+                        ScrollView(.vertical, showsIndicators: true) {
                             VStack(alignment: .leading, spacing: spacing.itemSpacing) {
+                                Color.clear
+                                    .frame(height: 0)
+                                    .id("cue-card-scroll-top")
                                 if visibleBlocks.isEmpty && formatted.stageNotes.isEmpty && formatted.slidePreviewNotes.isEmpty {
                                     VStack(alignment: .leading, spacing: 8) {
                                         Text(formatted.blocks.isEmpty ? "이 큐카드에 아직 내용이 없습니다." : "선택한 언어 필터에 해당하는 문장이 없습니다.")
@@ -1685,6 +1636,7 @@ struct PresentationWorkspaceView: View {
                                                 }
                                             }
                                         }
+                                        .fixedSize(horizontal: false, vertical: true)
                                         .padding(13)
                                         .background(Color.teal.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
                                         .overlay(
@@ -1698,6 +1650,14 @@ struct PresentationWorkspaceView: View {
                             .frame(maxWidth: 880, alignment: .leading)
                             .padding(.horizontal, spacing.cardPadding)
                             .padding(.vertical, 10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .scrollIndicators(.visible)
+                        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                        .layoutPriority(1)
+                        .clipped()
+                        .onChange(of: card.id) { _, _ in
+                            bodyProxy.scrollTo("cue-card-scroll-top", anchor: .top)
                         }
                         .onChange(of: focusedCueBlockID) { _, newID in
                             if let newID {
@@ -1709,7 +1669,8 @@ struct PresentationWorkspaceView: View {
                     }
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                .layoutPriority(1)
                 .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 14))
                 .overlay(
                     RoundedRectangle(cornerRadius: 14)
@@ -1717,21 +1678,19 @@ struct PresentationWorkspaceView: View {
                 )
             }
 
-            // Upcoming Slides Highlights Panel (preview next slides' key points & metrics during presentation)
-            let upcomingSlides = CueCardReadabilityFormatter.upcomingHighlights(
-                cards: cards,
+            // Upcoming Slides Highlights Panel (cached per markdown + active card + language filter)
+            let upcomingSlides = model.presentationRenderCache.upcomingHighlights(
+                markdown: session.notesMarkdown,
                 after: activeIndex,
-                limit: max(1, cards.count - activeIndex - 1),
-                maxBulletsPerSlide: 3,
                 languageFilter: cueCardLanguageFilter
             )
-            if !upcomingSlides.isEmpty {
+            if !upcomingSlides.isEmpty && !hideUpcomingHighlightsPanel {
                 upcomingSlidesHighlightsSection(upcomingSlides)
             }
 
             // Card Navigation Footer
             if quickEditingCardIndex == nil {
-                HStack {
+                HStack(spacing: 8) {
                     Button {
                         moveCard(by: -1)
                     } label: {
@@ -1772,6 +1731,10 @@ struct PresentationWorkspaceView: View {
 
                     Spacer()
 
+                    if hideUpcomingHighlightsPanel && !upcomingSlides.isEmpty {
+                        upcomingSlidesRestoreButton(count: upcomingSlides.count)
+                    }
+
                     Button {
                         moveCard(by: 1)
                     } label: {
@@ -1781,81 +1744,142 @@ struct PresentationWorkspaceView: View {
                     .disabled(activeIndex >= cards.count - 1)
                 }
                 .controlSize(.regular)
+            } else if hideUpcomingHighlightsPanel && !upcomingSlides.isEmpty {
+                HStack {
+                    Spacer()
+                    upcomingSlidesRestoreButton(count: upcomingSlides.count)
+                    Spacer()
+                }
             }
         }
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+    }
+
+    private func upcomingSlidesRestoreButton(count: Int) -> some View {
+        Button {
+            hideUpcomingHighlightsPanel = false
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "chevron.up")
+                    .font(.system(size: 9.5, weight: .bold))
+                Text("다음 장 하이라이트")
+                    .font(.caption2.weight(.semibold))
+                Text("\(count)")
+                    .font(.system(size: 10, weight: .bold).monospacedDigit())
+                    .padding(.horizontal, 4.5).padding(.vertical, 0.5)
+                    .background(Color.indigo.opacity(0.16), in: Capsule())
+            }
+            .foregroundStyle(.indigo)
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .background(Color.indigo.opacity(0.09), in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.indigo.opacity(0.22), lineWidth: 0.7))
+        }
+        .buttonStyle(.plain)
+        .help("아래로 숨긴 다음 장 하이라이트 패널을 다시 펼칩니다")
     }
 
     @ViewBuilder
     private func upcomingSlidesHighlightsSection(_ upcoming: [CueCardUpcomingHighlight]) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            // Compact Collapsible Header
-            HStack(spacing: 8) {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        showUpcomingHighlights.toggle()
+            // Subtle Top Grabber + Collapsible / Hide-Downward Header
+            VStack(spacing: 4) {
+                Capsule()
+                    .fill(Color.indigo.opacity(0.28))
+                    .frame(width: 32, height: 3.5)
+                    .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        hideUpcomingHighlightsPanel = true
                     }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "rectangle.stack.fill")
-                            .font(.caption2)
-                            .foregroundStyle(.indigo)
-                        Text("다음 장 하이라이트")
-                            .font(.caption.bold())
-                            .foregroundStyle(.indigo)
-                        Text("남은 \(upcoming.count)장")
-                            .font(.caption2.bold().monospacedDigit())
-                            .padding(.horizontal, 6).padding(.vertical, 1)
-                            .background(Color.indigo.opacity(0.14), in: Capsule())
-                            .foregroundStyle(.indigo)
-                        Image(systemName: showUpcomingHighlights ? "chevron.down" : "chevron.up")
-                            .font(.caption2.bold())
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .buttonStyle(.plain)
-                .help(showUpcomingHighlights ? "다음 장 하이라이트 접기" : "다음 장들의 핵심 하이라이트 펼치기")
+                    .help("아래로 드래그하거나 클릭해 다음 장 하이라이트 패널을 숨깁니다")
 
-                if !showUpcomingHighlights {
-                    // Collapsed 1-line roadmap preview of upcoming slides
-                    HStack(spacing: 6) {
-                        ForEach(upcoming.prefix(3)) { item in
-                            Button {
-                                selectCard(at: item.cardIndex)
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Text("#\(item.cardIndex + 1) \(item.title)")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(1)
-                                    if let firstMetric = item.keyMetrics.first {
-                                        Text(firstMetric)
-                                            .font(.system(size: 10, weight: .bold))
-                                            .foregroundStyle(.indigo)
-                                    }
-                                }
-                                .padding(.horizontal, 7).padding(.vertical, 2)
-                                .background(Color.indigo.opacity(0.08), in: Capsule())
-                            }
-                            .buttonStyle(.plain)
+                HStack(spacing: 8) {
+                    Button {
+                        showUpcomingHighlights.toggle()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "rectangle.stack.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.indigo)
+                            Text("다음 장 하이라이트")
+                                .font(.caption.bold())
+                                .foregroundStyle(.indigo)
+                            Text("남은 \(upcoming.count)장")
+                                .font(.caption2.bold().monospacedDigit())
+                                .padding(.horizontal, 6).padding(.vertical, 1)
+                                .background(Color.indigo.opacity(0.14), in: Capsule())
+                                .foregroundStyle(.indigo)
+                            Image(systemName: showUpcomingHighlights ? "chevron.down" : "chevron.up")
+                                .font(.caption2.bold())
+                                .foregroundStyle(.secondary)
                         }
                     }
-                    .lineLimit(1)
-                }
+                    .buttonStyle(.plain)
+                    .help(showUpcomingHighlights ? "1줄 요약으로 접기" : "다음 장들의 핵심 하이라이트 펼치기")
 
-                Spacer(minLength: 4)
+                    if !showUpcomingHighlights {
+                        // Collapsed 1-line roadmap preview of upcoming slides
+                        HStack(spacing: 6) {
+                            ForEach(upcoming.prefix(3)) { item in
+                                Button {
+                                    selectCard(at: item.cardIndex)
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Text("#\(item.cardIndex + 1) \(item.title)")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                        if let firstMetric = item.keyMetrics.first {
+                                            Text(firstMetric)
+                                                .font(.system(size: 10, weight: .bold))
+                                                .foregroundStyle(.indigo)
+                                        }
+                                    }
+                                    .padding(.horizontal, 7).padding(.vertical, 2)
+                                    .background(Color.indigo.opacity(0.08), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .lineLimit(1)
+                    }
 
-                if showUpcomingHighlights, let immediateNext = upcoming.first {
+                    Spacer(minLength: 4)
+
+                    if showUpcomingHighlights, let immediateNext = upcoming.first {
+                        Button {
+                            selectCard(at: immediateNext.cardIndex)
+                        } label: {
+                            Label("바로 다음 (#\(immediateNext.cardIndex + 1))", systemImage: "arrow.right.circle.fill")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.purple)
+                        }
+                        .buttonStyle(.plain)
+                        .help("다음 슬라이드로 이동 (→)")
+                    }
+
                     Button {
-                        selectCard(at: immediateNext.cardIndex)
+                        hideUpcomingHighlightsPanel = true
                     } label: {
-                        Label("바로 다음 (#\(immediateNext.cardIndex + 1))", systemImage: "arrow.right.circle.fill")
+                        Label("숨기기", systemImage: "arrow.down.to.line")
                             .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.purple)
+                            .padding(.horizontal, 7).padding(.vertical, 2.5)
+                            .background(Color.secondary.opacity(0.12), in: Capsule())
+                            .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
-                    .help("다음 슬라이드로 이동 (→)")
+                    .help("다음 장 하이라이트 패널을 아래로 완전히 숨깁니다")
                 }
             }
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 14)
+                    .onEnded { value in
+                        if value.translation.height > 24 {
+                            hideUpcomingHighlightsPanel = true
+                        }
+                    }
+            )
 
             if showUpcomingHighlights {
                 ScrollView(.horizontal, showsIndicators: true) {
@@ -2023,7 +2047,7 @@ struct PresentationWorkspaceView: View {
             let recError = model.cueLineSuggestionErrors[recKey]
             let hasRecTray = isLoadingRec || recResult != nil || recError != nil
 
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: hasRecTray ? 4 : 0) {
                 HStack(alignment: .top, spacing: 9) {
                     // Clean Reading Guide Indicator (mentioned tracking is shown at the cue-card unit level)
                     if let badge = numberBadge {
@@ -2036,23 +2060,18 @@ struct PresentationWorkspaceView: View {
                     } else {
                         RoundedRectangle(cornerRadius: 2)
                             .fill(isActive ? accent : accent.opacity(isBilingualCard ? 0.65 : 0.45))
-                            .frame(width: isActive ? 3.5 : 2.5)
-                            .frame(minHeight: max(16, session.cueCardFontSize * 0.85))
+                            .frame(width: isActive ? 3.5 : 2.5, height: max(14, session.cueCardFontSize * 0.88))
                             .padding(.top, 3)
                     }
 
-                    CueCardSpokenLineText(
-                        liveSTT: model.liveSTT,
+                    CueCardStaticLineText(
                         leadLabel: leadLabel,
                         text: text,
                         fontSize: session.cueCardFontSize,
                         lineSpacing: spacing.lineSpacing(for: session.cueCardFontSize),
                         highlightMetrics: cueCardHighlightMetrics,
                         accentColor: accent,
-                        isMentioned: false,
-                        isActive: isActive,
-                        spokenCorpus: nil,
-                        includeLiveInterim: false
+                        isActive: isActive
                     )
 
                     // Local LLM Phrase Recommender
@@ -2323,6 +2342,7 @@ struct PresentationWorkspaceView: View {
                 )
             }
         }
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
         .dockPanelDropTarget(targetID: dragID, acceptedPrefix: "pres-") { payload, placement in
             guard let source = PresentationPanelKind(rawValue: String(payload.dropFirst("pres-".count))) else {
                 return false
@@ -2333,33 +2353,20 @@ struct PresentationWorkspaceView: View {
     }
 
     private var presentationFlowMapPanel: some View {
-        let coverageByCardID: [String: CueCardCoverageSummary] = {
-            guard cueCardTrackSpeech, !cards.isEmpty else { return [:] }
-            let corpus: CueCardSpeechTracker.PreparedCorpus = {
-                guard let convo = model.displayConversation else {
-                    return CueCardSpeechTracker.prepareCorpus("")
-                }
-                let text = CueCardSpeechTracker.presenterSpokenCorpus(
-                    transcript: convo.transcript,
-                    spans: convo.transcriptSpans,
-                    translations: convo.translations,
-                    liveInterim: nil
-                )
-                return CueCardSpeechTracker.prepareCorpus(text)
-            }()
-            let autoMentioned = session.resolvedAutoMentionedCues
-            let manualOverrides = session.resolvedSpokenCueOverrides
-            var map: [String: CueCardCoverageSummary] = [:]
-            for card in cards {
-                map[card.id] = CueCardSpeechTracker.evaluate(
-                    card: card,
-                    corpus: corpus,
-                    autoMentioned: autoMentioned,
-                    manualOverrides: manualOverrides
-                )
-            }
-            return map
-        }()
+        let coverageByCardID = model.presentationRenderCache.coverageByCardID(
+            markdown: session.notesMarkdown,
+            conversation: model.displayConversation,
+            autoMentioned: session.resolvedAutoMentionedCues,
+            manualOverrides: session.resolvedSpokenCueOverrides,
+            trackSpeech: cueCardTrackSpeech
+        )
+        let cachedFlow = model.presentationRenderCache.flowMap(
+            markdown: session.notesMarkdown,
+            targetMinutes: session.targetMinutes,
+            activeIndex: activeIndex,
+            sectionElapsed: session.sectionElapsed,
+            coverageByCardID: coverageByCardID
+        )
 
         return PresentationFlowPanelView(
             cards: cards,
@@ -2367,6 +2374,7 @@ struct PresentationWorkspaceView: View {
             targetMinutes: session.targetMinutes,
             sectionElapsed: session.sectionElapsed,
             coverageByCardID: coverageByCardID,
+            precomputedFlow: cachedFlow,
             onSelectCard: { idx in
                 selectCard(at: idx)
             }
@@ -2566,8 +2574,19 @@ struct PresentationWorkspaceView: View {
     }
 
     private var liveSelfCaptionCard: some View {
-        let blocks = model.displayConversation.map { ConversationBlocks.make($0) } ?? []
-        let latestBlocks = Array(blocks.suffix(3).reversed())
+        let latestBlocks: [ConversationBlock] = {
+            guard let convo = model.displayConversation else { return [] }
+            // Fast tail slice so live caption stays O(1) even in long 60-minute presentations.
+            if let spans = convo.transcriptSpans, spans.count > 24 {
+                var tailConvo = convo
+                tailConvo.transcriptSpans = Array(spans.suffix(24))
+                if let translations = convo.translations, translations.count > 20 {
+                    tailConvo.translations = Array(translations.suffix(20))
+                }
+                return Array(ConversationBlocks.make(tailConvo).suffix(3).reversed())
+            }
+            return Array(ConversationBlocks.make(convo).suffix(3).reversed())
+        }()
         let effectiveLiveHeight: CGFloat = max(
             CGFloat(liveCaptionSlotHeight),
             min(200, CGFloat(model.sttAppearance.latestFontSize) * 3.6 + 38)
@@ -3302,5 +3321,133 @@ struct PresentationWorkspaceView: View {
         let s = total % 60
         if h > 0 { return String(format: "%d:%02d:%02d", h, m, s) }
         return String(format: "%02d:%02d", m, s)
+    }
+}
+
+// MARK: - Isolated 1-Second Clock Leaf Views (Zero Parent Workspace Redraws)
+
+private func presentationClockFormat(_ remaining: TimeInterval) -> String {
+    let sign = remaining < 0 ? "+" : ""
+    return sign + presentationDurationFormat(abs(remaining))
+}
+
+private func presentationDurationFormat(_ seconds: TimeInterval) -> String {
+    let total = max(0, Int(seconds.rounded(.down)))
+    let h = total / 3600
+    let m = (total % 3600) / 60
+    let s = total % 60
+    if h > 0 { return String(format: "%d:%02d:%02d", h, m, s) }
+    return String(format: "%02d:%02d", m, s)
+}
+
+private func presentationPaceColor(remaining: TimeInterval, targetSecs: TimeInterval) -> Color {
+    let remainingRatio = targetSecs > 0 ? max(0, remaining / targetSecs) : 0
+    if remaining < 0 || remaining <= 60 { return .red }
+    if remainingRatio <= 0.20 || remaining <= 180 { return .orange }
+    return .green
+}
+
+private struct PresentationCountdownClockPill: View {
+    @ObservedObject var clock: PresentationClockStore
+    let targetMinutes: Int
+
+    var body: some View {
+        let targetSecs = TimeInterval(max(1, targetMinutes) * 60)
+        let remaining = targetSecs - clock.elapsedSeconds
+        let isOvertime = remaining < 0
+        let paceColor = presentationPaceColor(remaining: remaining, targetSecs: targetSecs)
+
+        HStack(spacing: 5) {
+            Circle()
+                .fill(clock.isRunning ? paceColor : Color.secondary.opacity(0.4))
+                .frame(width: 7, height: 7)
+            Text(presentationClockFormat(remaining))
+                .font(.system(size: 15, weight: .bold, design: .monospaced))
+                .foregroundStyle(isOvertime ? .red : (clock.isRunning ? paceColor : .primary))
+            Text("/ \(targetMinutes)분")
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 8).padding(.vertical, 3)
+        .background((isOvertime ? Color.red : paceColor).opacity(0.11), in: RoundedRectangle(cornerRadius: 7))
+    }
+}
+
+private struct PresentationPaceProgressSection: View {
+    @ObservedObject var clock: PresentationClockStore
+    let targetMinutes: Int
+    let headerExpanded: Bool
+    let activeCard: PresentationCueCard?
+    let checklistDone: Int
+    let checklistTotal: Int
+
+    var body: some View {
+        let targetSecs = TimeInterval(max(1, targetMinutes) * 60)
+        let elapsed = clock.elapsedSeconds
+        let remaining = targetSecs - elapsed
+        let isOvertime = remaining < 0
+        let progress = targetSecs > 0 ? min(1.0, elapsed / targetSecs) : 0
+        let paceColor = presentationPaceColor(remaining: remaining, targetSecs: targetSecs)
+
+        VStack(spacing: 3) {
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.secondary.opacity(0.14))
+                    Capsule()
+                        .fill(paceColor.gradient)
+                        .frame(width: max(4, geo.size.width * progress))
+                }
+            }
+            .frame(height: 3.5)
+            .help("발표 목표 시간 진행률 (우측 ▾ 버튼으로 상세 경과·섹션 시간 표시)")
+
+            if headerExpanded {
+                HStack(spacing: 12) {
+                    Text(isOvertime ? "목표 시간 초과 (+\(presentationDurationFormat(abs(remaining))))" : "경과 \(presentationDurationFormat(elapsed)) · 남은 시간 \(presentationDurationFormat(remaining))")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(isOvertime ? .red : .secondary)
+
+                    if let card = activeCard {
+                        let cardSpent = clock.sectionElapsed[card.id] ?? 0
+                        if let planned = card.targetSeconds {
+                            let cardRemaining = planned - cardSpent
+                            Text("현재 섹션 ‘\(card.title)’: \(presentationDurationFormat(cardSpent)) / \(presentationDurationFormat(planned)) (\(cardRemaining >= 0 ? "여유 \(presentationDurationFormat(cardRemaining))" : "초과 +\(presentationDurationFormat(abs(cardRemaining)))"))")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(cardRemaining < 0 ? .orange : .secondary)
+                                .lineLimit(1)
+                        } else {
+                            Text("현재 섹션 ‘\(card.title)’: \(presentationDurationFormat(cardSpent))")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+
+                    Spacer()
+
+                    if checklistTotal > 0 {
+                        Text("필수 포인트 \(checklistDone)/\(checklistTotal)")
+                            .font(.caption2.bold())
+                            .foregroundStyle(checklistDone == checklistTotal ? .green : .purple)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct PresentationCardElapsedBadge: View {
+    @ObservedObject var clock: PresentationClockStore
+    let cardID: String
+    let plannedSeconds: TimeInterval
+
+    var body: some View {
+        let spent = clock.sectionElapsed[cardID] ?? 0
+        let over = spent > plannedSeconds
+        Label("\(presentationDurationFormat(spent)) / \(presentationDurationFormat(plannedSeconds))", systemImage: "clock")
+            .font(.caption2.monospacedDigit().bold())
+            .padding(.horizontal, 7).padding(.vertical, 3)
+            .background((over ? Color.orange : Color.secondary).opacity(0.11), in: Capsule())
+            .foregroundStyle(over ? .orange : .secondary)
     }
 }

@@ -42,6 +42,7 @@ struct SpikDoumApp: App {
                     Button(model.t("perspective.presentation")) { model.switchPerspective(.presentation) }.keyboardShortcut("2", modifiers: [.command])
                     Button(model.t("perspective.meeting")) { model.switchPerspective(.meeting) }.keyboardShortcut("3", modifiers: [.command])
                     Button(model.t("perspective.learning")) { model.switchPerspective(.learning) }.keyboardShortcut("4", modifiers: [.command])
+                    Button(model.t("perspective.interview")) { model.switchPerspective(.interview) }.keyboardShortcut("5", modifiers: [.command])
                 }
                 Menu("STT · 번역 5단계 속도/정확도") {
                     Button("⚡ 초고속 하이브리드 (STT 초신속 · Apple 번역 · 로컬 LLM)") { Task { await model.applyHybridFastPreset() } }.keyboardShortcut("0", modifiers: [.command, .option])
@@ -558,9 +559,7 @@ struct ContentView: View {
                         ForEach(AppPerspective.allCases) { item in
                             let selected = model.perspective == item
                             Button {
-                                withAnimation(.easeInOut(duration: 0.16)) {
-                                    model.switchPerspective(item)
-                                }
+                                model.switchPerspective(item)
                             } label: {
                                 Label(item.title, systemImage: item.icon)
                                     .font(.caption2.weight(selected ? .bold : .medium))
@@ -589,12 +588,10 @@ struct ContentView: View {
                     }
                     .help(model.sttStatus)
 
-                    if model.perspective != .presentation {
+                    if model.perspective != .presentation && model.perspective != .interview {
                         let qCount = model.activePresentation.resolvedQuestionNotes.count
                         Button {
-                            withAnimation(.easeInOut(duration: 0.16)) {
-                                showQuestionNotesPanel.toggle()
-                            }
+                            showQuestionNotesPanel.toggle()
                         } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: "pin.fill")
@@ -661,7 +658,7 @@ struct ContentView: View {
                         }
                     }
 
-                    if model.perspective != .presentation {
+                    if model.perspective != .presentation && model.perspective != .interview {
                         Button {
                             withAnimation(.easeInOut(duration: 0.18)) {
                                 if !showSummaryScriptPanel || !model.panelLayout.hasAnySummaryScriptVisible {
@@ -905,7 +902,7 @@ struct ContentView: View {
                     }.font(.caption)
                 }
                 HStack(spacing: 8) {
-                    if model.perspective != .presentation {
+                    if model.perspective != .presentation && model.perspective != .interview {
                         Picker("범위", selection: $model.recentSeconds) {
                             Text(model.t("range.all")).tag(0)
                             Text(model.t("range.2min")).tag(120)
@@ -1043,7 +1040,7 @@ struct ContentView: View {
                         QuickLLMModelMenu(model: model, onOpenSettings: { showingSettings = true }, onOpenManager: { showingModels = true })
                     }
                     Spacer()
-                    if model.perspective != .presentation {
+                    if model.perspective != .presentation && model.perspective != .interview {
                         if !model.followLive {
                             Text(model.hasUnreadLiveChanges ? model.t("reading.pausedReceiving") : model.t("reading.paused")).font(.caption.bold()).foregroundStyle(.orange).lineLimit(1)
                         }
@@ -1060,6 +1057,9 @@ struct ContentView: View {
                 let effectiveShowLinkedCoach = !model.simpleFastMode && model.panelLayout.isVisible(.coach)
                 if model.perspective == .presentation {
                     PresentationWorkspaceView(model: model)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if model.perspective == .interview {
+                    InterviewWorkspaceView(model: model)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if linkedConversationView {
                     let visibleLinkedSet: Set<LinkedDockPanelKind> = {
@@ -1219,7 +1219,7 @@ struct ContentView: View {
                     .padding(.trailing, 16)
                 }
                 .background(WindowPrivacyController(hideFromScreenShare: model.hideFromScreenShare).allowsHitTesting(false))
-                .background(ReadingSpaceShortcut(enabled: !showingModels && !showingSettings && !showingCaptureSettings && !showingPanelFonts && pendingDeletion.isEmpty && model.replayTarget == nil && model.perspective != .presentation) {
+                .background(ReadingSpaceShortcut(enabled: !showingModels && !showingSettings && !showingCaptureSettings && !showingPanelFonts && pendingDeletion.isEmpty && model.replayTarget == nil && model.perspective != .presentation && model.perspective != .interview) {
                     if model.followLive { model.pauseReading() } else { model.resumeReading() }
                 }.allowsHitTesting(false))
                 .onChange(of: model.perspective) { _, next in
@@ -1230,7 +1230,7 @@ struct ContentView: View {
                     case .learning:
                         linkedConversationView = true
                         showSummaryScriptPanel = true
-                    case .standard, .presentation:
+                    case .standard, .presentation, .interview:
                         break
                     }
                 }

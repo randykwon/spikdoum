@@ -44,7 +44,16 @@ extension AppModel {
         stableCloudTranscript = nil
         let merged = duplex.update(source: source, text: text)
         if let index = conversations.firstIndex(where: { $0.id == selectedID }) { conversations[index].turns = nil }
-        updateText([prefix, merged].filter { !$0.isEmpty }.joined(separator: "\n"))
+        updateText([prefix, merged].filter { !$0.isEmpty }.joined(separator: "\n"), handleInterviewSpan: false)
+        if perspective == .interview, let part = duplex.latestPart(for: source) {
+            handleInterviewCommittedUtterance(
+                sourceTag: source,
+                segmentID: part.id,
+                rawText: part.text,
+                diarizedSpeakerID: nil,
+                at: Date()
+            )
+        }
         sttStatus = systemAudioOnly ? "Mac 재생음 STT 수신 중" : "마이크 + Mac 재생음 수신 중"
     }
     func pauseListening() {
@@ -186,6 +195,7 @@ extension AppModel {
                         onInterim: { [weak self] interim in
                             guard let self, self.captureRun == run else { return }
                             self.liveSTT.update(text: interim, sourceTag: "마이크")
+                            self.handleInterviewLiveInterim(text: interim, sourceTag: "마이크")
                         },
                         onError: { [weak self] error in
                             guard let self, self.captureRun == run else { return }; self.handleCaptureFailure(error)
@@ -204,6 +214,7 @@ extension AppModel {
                     }, onInterim: { [weak self] interim in
                         guard let self, self.captureRun == run else { return }
                         self.liveSTT.update(text: interim, sourceTag: "마이크")
+                        self.handleInterviewLiveInterim(text: interim, sourceTag: "마이크")
                     }, onError: { [weak self] error in
                         guard let self, self.captureRun == run else { return }; self.handleCaptureFailure(error)
                     }, onLatency: { [weak self] ms in self?.managedModels.record(.stt, latency: ms) }, onDetectedLanguage: { [weak self] detected in
@@ -228,6 +239,7 @@ extension AppModel {
                                 mapped.speaker = turn.speaker.map { $0 + speakerOffset }
                                 return mapped
                             }
+                            self.syncInterviewDiarizedSpeaker(at: index)
                         }
                         self.sttStatus = "클라우드 STT 수신 중"
                     }, onError: { [weak self] error in
@@ -247,6 +259,7 @@ extension AppModel {
                             mapped.speaker = turn.speaker.map { $0 + speakerOffset }
                             return mapped
                         }
+                        self.syncInterviewDiarizedSpeaker(at: index)
                         self.scheduleSave()
                     }, onSTTStatus: { [weak self] status in
                         guard let self, self.captureRun == run else { return }
@@ -263,6 +276,7 @@ extension AppModel {
                     }, onInterim: { [weak self] interim in
                         guard let self, self.selectedID == id, self.captureRun == run else { return }
                         self.liveSTT.update(text: interim, sourceTag: micSourceTag)
+                        self.handleInterviewLiveInterim(text: interim, sourceTag: micSourceTag)
                     }, onError: { [weak self] error in
                         guard let self, self.captureRun == run else { return }
                         self.stop(); self.message = error
@@ -288,6 +302,7 @@ extension AppModel {
                         onInterim: { [weak self] interim in
                             guard let self, self.captureRun == run else { return }
                             self.liveSTT.update(text: interim, sourceTag: "Mac 재생음")
+                            self.handleInterviewLiveInterim(text: interim, sourceTag: "Mac 재생음")
                         },
                         onError: { [weak self] error in
                             guard let self, self.captureRun == run else { return }; self.handleCaptureFailure(error)
@@ -303,6 +318,7 @@ extension AppModel {
                     }, onInterim: { [weak self] interim in
                         guard let self, self.captureRun == run else { return }
                         self.liveSTT.update(text: interim, sourceTag: "Mac 재생음")
+                        self.handleInterviewLiveInterim(text: interim, sourceTag: "Mac 재생음")
                     }, onError: { [weak self] error in
                         guard let self, self.captureRun == run else { return }; self.handleCaptureFailure(error)
                     }, onLatency: { [weak self] ms in self?.managedModels.record(.stt, latency: ms) }, onDetectedLanguage: { [weak self] detected in
@@ -323,6 +339,7 @@ extension AppModel {
                     }, onInterim: { [weak self] interim in
                         guard let self, self.captureRun == run else { return }
                         self.liveSTT.update(text: interim, sourceTag: "Mac 재생음")
+                        self.handleInterviewLiveInterim(text: interim, sourceTag: "Mac 재생음")
                     }, onError: { [weak self] error in
                         guard let self, self.captureRun == run else { return }
                         self.stop(); self.message = error
@@ -377,7 +394,9 @@ extension AppModel {
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(12))
                     guard !Task.isCancelled, let self else { return }
-                    if !self.simpleFastMode { await self.refreshSummaries() }
+                    if !self.simpleFastMode && !self.shouldSuppressBackgroundLLMForPresentation {
+                        await self.refreshSummaries()
+                    }
                 }
             }
             timer = Task { [weak self] in
@@ -387,7 +406,9 @@ extension AppModel {
                     guard !Task.isCancelled, let self else { return }
                     if self.hasUnsavedChanges { self.save() }
                     self.translateLatest(automatic: true)
-                    if !self.simpleFastMode && (self.autoAdvice || self.showTranslationKeywords) { await self.refreshAssistance() }
+                    if !self.simpleFastMode && !self.shouldSuppressBackgroundLLMForPresentation && (self.autoAdvice || self.showTranslationKeywords) {
+                        await self.refreshAssistance()
+                    }
                 }
             }
         } catch {
@@ -415,6 +436,7 @@ extension AppModel {
         audioLevelMonitor.level = 0
         micLevelMonitor.level = 0
         liveSTT.clear()
+        handleInterviewCaptureStopped()
         if recordingQuestionNote {
             stopAndSaveQuestionNoteRecording()
         }

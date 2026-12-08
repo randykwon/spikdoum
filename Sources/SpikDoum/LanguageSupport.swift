@@ -494,6 +494,7 @@ enum L10n {
         "perspective.presentation": [.ko: "프레젠테이션", .en: "Presentation", .ja: "プレゼンテーション", .zhHans: "演讲演示"],
         "perspective.meeting": [.ko: "미팅", .en: "Meeting", .ja: "ミーティング", .zhHans: "会议"],
         "perspective.learning": [.ko: "온라인 교육", .en: "Online Learning", .ja: "オンライン学習", .zhHans: "在线学习"],
+        "perspective.interview": [.ko: "인터뷰", .en: "Interview", .ja: "面接", .zhHans: "面试"],
         "tray.idleHint": [.ko: "듣기를 시작하면 실시간 번역과 조언이 여기에 표시됩니다.", .en: "Start listening to see live translation and advice here.", .ja: "聞き取りを開始するとリアルタイム翻訳とアドバイスが表示されます。", .zhHans: "开始监听后，实时翻译与建议将显示在此处。"],
 
         // Settings Sections & Actions

@@ -129,8 +129,11 @@ final class PresentationSlidePreviewCapturer: ObservableObject {
     @Published var permissionDenied = false
 
     private var refreshTask: Task<Void, Never>?
+    private var immediateRefreshTask: Task<Void, Never>?
     private var captureInFlight = false
     private var lastWindowListRefreshAt: Date = .distantPast
+    private var lastFrameFingerprint: UInt64? = nil
+    private var lastCapturedWindowID: CGWindowID? = nil
     private var cachedWindows: [SCWindow] = []
     private var lastSlideChangeHint: (connectedApp: String?, presentationName: String?, linkedDeckName: String?) = (nil, nil, nil)
 
@@ -145,26 +148,27 @@ final class PresentationSlidePreviewCapturer: ObservableObject {
     func selectWindow(_ id: CGWindowID?) {
         manualWindowID = id
         lastWindowListRefreshAt = .distantPast
+        lastFrameFingerprint = nil
         Task { [weak self] in
             await self?.captureOnce(forceRefreshWindowList: true)
         }
     }
 
-    func startLivePreview(intervalMilliseconds: Int = 750) {
+    func startLivePreview(intervalMilliseconds: Int = 1800) {
         guard refreshTask == nil else {
             Task { [weak self] in
                 await self?.captureOnce(forceRefreshWindowList: true)
             }
             return
         }
-        lastError = nil
+        if lastError != nil { lastError = nil }
         refreshTask = Task { [weak self] in
             var tick = 0
             while !Task.isCancelled {
                 guard let self else { return }
-                await self.captureOnce(forceRefreshWindowList: tick == 0 || tick % 6 == 0)
+                await self.captureOnce(forceRefreshWindowList: tick == 0 || tick % 5 == 0)
                 tick += 1
-                try? await Task.sleep(for: .milliseconds(max(400, intervalMilliseconds)))
+                try? await Task.sleep(for: .milliseconds(max(900, intervalMilliseconds)))
             }
         }
     }
@@ -172,35 +176,66 @@ final class PresentationSlidePreviewCapturer: ObservableObject {
     func stopLivePreview() {
         refreshTask?.cancel()
         refreshTask = nil
+        immediateRefreshTask?.cancel()
+        immediateRefreshTask = nil
     }
 
     /// Triggers a quick capture right after a slide navigation command so slide transitions appear immediately.
     func triggerImmediateRefresh() {
         guard refreshTask != nil else { return }
-        Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(180))
+        immediateRefreshTask?.cancel()
+        immediateRefreshTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(220))
+            guard !Task.isCancelled else { return }
             await self?.captureOnce(forceRefreshWindowList: true)
-            try? await Task.sleep(for: .milliseconds(360))
+            try? await Task.sleep(for: .milliseconds(450))
+            guard !Task.isCancelled else { return }
             await self?.captureOnce(forceRefreshWindowList: false)
         }
     }
 
     func refreshWindowListNow() async {
+        lastFrameFingerprint = nil
         await captureOnce(forceRefreshWindowList: true)
+    }
+
+    /// Ultra-fast 64-bit FNV-1a fingerprint sampled on a coarse pixel grid off the MainActor
+    /// so unchanged slide frames never re-allocate NSImage or trigger SwiftUI canvas redraws.
+    nonisolated static func quickFrameFingerprint(of cgImage: CGImage) -> UInt64 {
+        let w = cgImage.width
+        let h = cgImage.height
+        var hash: UInt64 = 14695981039346656037
+        hash = (hash ^ UInt64(w)) &* 1099511628211
+        hash = (hash ^ UInt64(h)) &* 1099511628211
+        guard let provider = cgImage.dataProvider,
+              let cfData = provider.data,
+              let ptr = CFDataGetBytePtr(cfData) else {
+            return hash
+        }
+        let len = CFDataGetLength(cfData)
+        guard len > 0 else { return hash }
+        let stride = max(16, len / 1024)
+        var offset = 0
+        while offset < len {
+            hash = (hash ^ UInt64(ptr[offset])) &* 1099511628211
+            offset += stride
+        }
+        return hash
     }
 
     func captureOnce(forceRefreshWindowList: Bool = false) async {
         guard !captureInFlight else { return }
         captureInFlight = true
-        isCapturing = true
+        let showSpinner = (latestImage == nil)
+        if showSpinner && !isCapturing { isCapturing = true }
         defer {
             captureInFlight = false
-            isCapturing = false
+            if isCapturing { isCapturing = false }
         }
 
         let needsListRefresh = forceRefreshWindowList
             || cachedWindows.isEmpty
-            || Date().timeIntervalSince(lastWindowListRefreshAt) >= 4.0
+            || Date().timeIntervalSince(lastWindowListRefreshAt) >= 8.0
 
         do {
             if needsListRefresh {
@@ -251,19 +286,22 @@ final class PresentationSlidePreviewCapturer: ObservableObject {
                     )
                 }
 
-                availableWindows = PresentationSlideWindowSelector.sortedCandidates(
+                let sorted = PresentationSlideWindowSelector.sortedCandidates(
                     from: mapped,
                     connectedApp: lastSlideChangeHint.connectedApp,
                     presentationName: lastSlideChangeHint.presentationName,
                     linkedDeckName: lastSlideChangeHint.linkedDeckName
                 )
+                if availableWindows != sorted {
+                    availableWindows = sorted
+                }
 
                 if let pinned = manualWindowID, !availableWindows.contains(where: { $0.id == pinned }) {
                     manualWindowID = nil
                 }
             }
 
-            permissionDenied = false
+            if permissionDenied { permissionDenied = false }
 
             guard let chosenInfo = PresentationSlideWindowSelector.preferredWindow(
                 from: availableWindows,
@@ -273,18 +311,20 @@ final class PresentationSlidePreviewCapturer: ObservableObject {
                 manualWindowID: manualWindowID
             ),
             let scWindow = cachedWindows.first(where: { $0.windowID == chosenInfo.id }) else {
-                activeWindow = nil
-                lastError = nil
+                if activeWindow != nil { activeWindow = nil }
+                if lastError != nil { lastError = nil }
                 return
             }
 
-            activeWindow = chosenInfo
+            if activeWindow != chosenInfo {
+                activeWindow = chosenInfo
+            }
 
             let filter = SCContentFilter(desktopIndependentWindow: scWindow)
             let config = SCStreamConfiguration()
-            let rawW = max(320, Int(scWindow.frame.width * 1.5))
-            let rawH = max(180, Int(scWindow.frame.height * 1.5))
-            let maxWidth = 1280
+            let rawW = max(320, Int(scWindow.frame.width * 1.25))
+            let rawH = max(180, Int(scWindow.frame.height * 1.25))
+            let maxWidth = 960
             if rawW > maxWidth {
                 let scale = Double(maxWidth) / Double(rawW)
                 config.width = maxWidth
@@ -296,16 +336,32 @@ final class PresentationSlidePreviewCapturer: ObservableObject {
             config.showsCursor = false
             config.scalesToFit = true
 
-            let cgImage = try await SCScreenshotManager.captureImage(
-                contentFilter: filter,
-                configuration: config
-            )
+            let captured: (image: CGImage, fingerprint: UInt64) = try await Task.detached(priority: .utility) {
+                let cgImage = try await SCScreenshotManager.captureImage(
+                    contentFilter: filter,
+                    configuration: config
+                )
+                let fp = PresentationSlidePreviewCapturer.quickFrameFingerprint(of: cgImage)
+                return (cgImage, fp)
+            }.value
+
+            // Skip allocating NSImage and redrawing SwiftUI when slide pixels did not change!
+            if lastCapturedWindowID == chosenInfo.id,
+               let prevFP = lastFrameFingerprint,
+               prevFP == captured.fingerprint,
+               latestImage != nil {
+                if lastError != nil { lastError = nil }
+                return
+            }
+
+            lastCapturedWindowID = chosenInfo.id
+            lastFrameFingerprint = captured.fingerprint
             latestImage = NSImage(
-                cgImage: cgImage,
-                size: NSSize(width: cgImage.width, height: cgImage.height)
+                cgImage: captured.image,
+                size: NSSize(width: captured.image.width, height: captured.image.height)
             )
             lastUpdatedAt = Date()
-            lastError = nil
+            if lastError != nil { lastError = nil }
         } catch {
             let desc = error.localizedDescription
             let lower = desc.lowercased()
@@ -314,12 +370,14 @@ final class PresentationSlidePreviewCapturer: ObservableObject {
                 || lower.contains("permission")
                 || lower.contains("not authorized")
                 || lower.contains("tcc") {
-                permissionDenied = true
-                lastError = "화면 기록 권한이 필요합니다. 시스템 설정에서 SpikDoum 권한을 허용해주세요."
+                if !permissionDenied { permissionDenied = true }
+                let msg = "화면 기록 권한이 필요합니다. 시스템 설정에서 SpikDoum 권한을 허용해주세요."
+                if lastError != msg { lastError = msg }
             } else {
                 // Window might have just closed or transitioned (e.g. entering/exiting PowerPoint Slide Show); force re-scan next tick.
                 lastWindowListRefreshAt = .distantPast
-                lastError = desc
+                lastFrameFingerprint = nil
+                if lastError != desc { lastError = desc }
             }
         }
     }

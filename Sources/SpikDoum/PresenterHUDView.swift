@@ -45,16 +45,18 @@ struct PresenterHUDWindowController: NSViewRepresentable {
 struct PresenterHUDView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var pptSync: PPTSlideSyncMonitor
+    @ObservedObject var clock: PresentationClockStore
     @State private var translucent = true
     @State private var copiedPhrase = false
 
     init(model: AppModel) {
         self.model = model
         self.pptSync = model.pptSlideSync
+        self.clock = model.presentationClock
     }
 
     private var session: PresentationSession { model.activePresentation }
-    private var cards: [PresentationCueCard] { PresentationNotesParser.parse(session.notesMarkdown) }
+    private var cards: [PresentationCueCard] { model.presentationRenderCache.cards(for: session.notesMarkdown) }
     private var activeIndex: Int {
         guard !cards.isEmpty else { return 0 }
         return min(max(0, session.activeCardIndex), cards.count - 1)
@@ -82,9 +84,10 @@ struct PresenterHUDView: View {
 
     var body: some View {
         let targetSecs = session.targetSeconds
-        let remaining = targetSecs - session.elapsedSeconds
+        let elapsed = max(session.elapsedSeconds, clock.elapsedSeconds)
+        let remaining = targetSecs - elapsed
         let isOvertime = remaining < 0
-        let progress = targetSecs > 0 ? min(1.0, session.elapsedSeconds / targetSecs) : 0
+        let progress = targetSecs > 0 ? min(1.0, elapsed / targetSecs) : 0
         let paceColor: Color = (isOvertime || remaining <= 60) ? .red : ((remaining / max(1, targetSecs) <= 0.2 || remaining <= 180) ? .orange : .green)
         let paceMetrics = SpeakingPaceCalculator.calculate(spans: model.current?.transcriptSpans ?? [], referenceDate: Date())
         let liveSignpost = PresentationAdvisor.contextualLiveRecommendation(
@@ -269,28 +272,17 @@ struct PresenterHUDView: View {
             HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading, spacing: 5) {
                     if let card = activeCard {
-                        let hudFormatted = CueCardReadabilityFormatter.format(card)
-                        let hudCorpus: CueCardSpeechTracker.PreparedCorpus = {
-                            guard let convo = model.displayConversation else {
-                                return CueCardSpeechTracker.prepareCorpus("")
-                            }
-                            let text = CueCardSpeechTracker.presenterSpokenCorpus(
-                                transcript: convo.transcript,
-                                spans: convo.transcriptSpans,
-                                translations: convo.translations,
-                                liveInterim: nil
-                            )
-                            return CueCardSpeechTracker.prepareCorpus(text)
-                        }()
-                        let hudCoverage = CueCardSpeechTracker.evaluate(
-                            card: card,
-                            formatted: hudFormatted,
-                            corpus: hudCorpus,
+                        let hudFormatted = model.presentationRenderCache.formattedCard(for: card, in: session.notesMarkdown)
+                        let hudCoverageMap = model.presentationRenderCache.coverageByCardID(
+                            markdown: session.notesMarkdown,
+                            conversation: model.displayConversation,
                             autoMentioned: session.resolvedAutoMentionedCues,
-                            manualOverrides: session.resolvedSpokenCueOverrides
+                            manualOverrides: session.resolvedSpokenCueOverrides,
+                            trackSpeech: true
                         )
-                        let isCardMentioned = hudCoverage.isCardMentioned
-                        let isCardPartial = hudCoverage.cardStatus == .partial
+                        let hudCoverage = hudCoverageMap[card.id]
+                        let isCardMentioned = hudCoverage?.isCardMentioned == true
+                        let isCardPartial = hudCoverage?.cardStatus == .partial
                         HStack(spacing: 6) {
                             Text("\(card.index + 1)/\(cards.count)")
                                 .font(.caption2.bold().monospacedDigit())
@@ -345,9 +337,9 @@ struct PresenterHUDView: View {
                         }
                         let rawPoints = hudFormatted.blocks.filter(\.isCuePoint)
                         let hudFontSize = max(14, min(22, session.cueCardFontSize - 2))
-                        ScrollView {
+                        ScrollView(.vertical, showsIndicators: true) {
                             VStack(alignment: .leading, spacing: 6) {
-                                ForEach(Array(rawPoints.prefix(5).enumerated()), id: \.element.id) { _, block in
+                                ForEach(Array(rawPoints.enumerated()), id: \.element.id) { _, block in
                                     if case .cuePoint(let numBadge, let lead, let text, let lang) = block.kind {
                                         let accent: Color = hudFormatted.isBilingual
                                             ? (lang == .english ? .indigo : (lang == .korean ? .teal : .purple))
@@ -363,8 +355,7 @@ struct PresenterHUDView: View {
                                             } else {
                                                 RoundedRectangle(cornerRadius: 1.5)
                                                     .fill(accent.opacity(0.75))
-                                                    .frame(width: 2.5)
-                                                    .frame(minHeight: 14)
+                                                    .frame(width: 2.5, height: max(13, hudFontSize * 0.85))
                                                     .padding(.top, 3)
                                             }
                                             VStack(alignment: .leading, spacing: 2) {
@@ -373,18 +364,14 @@ struct PresenterHUDView: View {
                                                         .font(.caption2.bold())
                                                         .foregroundStyle(accent)
                                                 }
-                                                CueCardSpokenLineText(
-                                                    liveSTT: model.liveSTT,
+                                                CueCardStaticLineText(
                                                     leadLabel: nil,
                                                     text: text,
                                                     fontSize: hudFontSize,
-                                                    lineSpacing: 4,
+                                                    lineSpacing: 3,
                                                     highlightMetrics: true,
                                                     accentColor: accent,
-                                                    isMentioned: false,
                                                     isActive: false,
-                                                    spokenCorpus: nil,
-                                                    includeLiveInterim: false,
                                                     selectable: false
                                                 )
                                             }
@@ -401,7 +388,11 @@ struct PresenterHUDView: View {
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                 }
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
+                        .scrollIndicators(.visible)
+                        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                        .layoutPriority(1)
                         if let nextHighlight = CueCardReadabilityFormatter.upcomingHighlights(
                             cards: cards,
                             after: activeIndex,

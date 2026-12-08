@@ -4,21 +4,21 @@ import FoundationModels
 extension AppModel {
     func scheduleResponse() {
         debounce?.cancel()
-        guard !simpleFastMode, autoAdvice || showTranslationKeywords else { return }
+        guard !simpleFastMode, !shouldSuppressBackgroundLLMForPresentation, autoAdvice || showTranslationKeywords else { return }
         debounce = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(900))
-            guard !Task.isCancelled, let self, !self.simpleFastMode else { return }
+            guard !Task.isCancelled, let self, !self.simpleFastMode, !self.shouldSuppressBackgroundLLMForPresentation else { return }
             await self.refreshAssistance()
         }
     }
     func refreshAssistance() async {
-        guard !simpleFastMode else { return }
+        guard !simpleFastMode, !shouldSuppressBackgroundLLMForPresentation else { return }
         async let advice: Void = automaticAdviceIfEnabled()
         async let keywords: Void = automaticKeywordsIfEnabled()
         _ = await (advice, keywords)
     }
-    private func automaticAdviceIfEnabled() async { if !simpleFastMode && autoAdvice { await advise(automatic: true) } }
-    private func automaticKeywordsIfEnabled() async { if !simpleFastMode && showTranslationKeywords { await extractKeywords(automatic: true) } }
+    private func automaticAdviceIfEnabled() async { if !simpleFastMode && !shouldSuppressBackgroundLLMForPresentation && autoAdvice { await advise(automatic: true) } }
+    private func automaticKeywordsIfEnabled() async { if !simpleFastMode && perspective != .presentation && showTranslationKeywords { await extractKeywords(automatic: true) } }
 
     func advise(automatic: Bool = false, strategyOverride: CoachStrategy? = nil) async {
         if automatic && simpleFastMode { return }

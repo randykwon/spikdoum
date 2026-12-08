@@ -251,6 +251,30 @@ final class QuestionAudioClipRecorder: @unchecked Sendable {
             return true
         }
 
+        // In Interview Mode, recognize interviewer prompts even without a trailing '?' (e.g. "Tell me about a time...", "자기소개 부탁드립니다").
+        if perspective == .interview {
+            let lower = text.lowercased()
+            let interviewPromptsKo = [
+                "자기소개", "소개해 주", "소개 부탁", "말씀해 주", "설명해 주", "이야기해 주",
+                "지원 동기", "지원하신 이유", "경험이 있", "어떻게 해결", "어떻게 대처",
+                "가장 어려웠", "가장 큰 성과", "강점", "약점", "단점", "장점", "갈등",
+                "실패한 경험", "협업 경험", "리더십", "마지막으로", "궁금한 점", "질문 있으"
+            ]
+            let interviewPromptsEn = [
+                "tell me about", "walk me through", "describe a time", "give me an example",
+                "share an example", "talk about a time", "why do you want", "why are you interested",
+                "what are your strengths", "what is your weakness", "biggest challenge",
+                "how would you design", "how would you approach", "any questions for us"
+            ]
+            if interviewPromptsKo.contains(where: { lower.contains($0) })
+                || interviewPromptsEn.contains(where: { lower.contains($0) }) {
+                return true
+            }
+            if sourceTag == "Mac 재생음" && text.count >= 14 && (text.contains("?") || text.contains("？") || matchesStrongInterrogative(text)) {
+                return true
+            }
+        }
+
         if text.contains("?") || text.contains("？") {
             return normalizedCore.count >= 4
         }

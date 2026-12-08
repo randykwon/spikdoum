@@ -827,15 +827,20 @@ final class PPTSlideSyncMonitor: ObservableObject {
             lastDeckSignature = deckKey
             wasSlideShowRunning = snapshot.isSlideShowRunning
 
-            connectedApp = snapshot.appName
-            presentationName = snapshot.presentationName.isEmpty ? nil : snapshot.presentationName
-            presentationPath = snapshot.presentationPath.isEmpty ? nil : snapshot.presentationPath
-            totalSlides = snapshot.totalSlides > 0 ? snapshot.totalSlides : nil
-            isSlideShowRunning = snapshot.isSlideShowRunning
-            screenMode = snapshot.screenMode
+            let nextPresentationName = snapshot.presentationName.isEmpty ? nil : snapshot.presentationName
+            let nextPresentationPath = snapshot.presentationPath.isEmpty ? nil : snapshot.presentationPath
+            let nextTotalSlides = snapshot.totalSlides > 0 ? snapshot.totalSlides : nil
             let totalSuffix = snapshot.totalSlides > 0 ? "/\(snapshot.totalSlides)" : ""
             let showBadge = snapshot.isSlideShowRunning ? " · 쇼 진행 중" : ""
-            statusLabel = "\(snapshot.appName) #\(snapshot.currentSlide)\(totalSuffix)\(showBadge)"
+            let nextStatusLabel = "\(snapshot.appName) #\(snapshot.currentSlide)\(totalSuffix)\(showBadge)"
+
+            if connectedApp != snapshot.appName { connectedApp = snapshot.appName }
+            if presentationName != nextPresentationName { presentationName = nextPresentationName }
+            if presentationPath != nextPresentationPath { presentationPath = nextPresentationPath }
+            if totalSlides != nextTotalSlides { totalSlides = nextTotalSlides }
+            if isSlideShowRunning != snapshot.isSlideShowRunning { isSlideShowRunning = snapshot.isSlideShowRunning }
+            if screenMode != snapshot.screenMode { screenMode = snapshot.screenMode }
+            if statusLabel != nextStatusLabel { statusLabel = nextStatusLabel }
             if currentSlideNumber != snapshot.currentSlide {
                 currentSlideNumber = snapshot.currentSlide
                 if notifySlideChange {
@@ -846,16 +851,17 @@ final class PPTSlideSyncMonitor: ObservableObject {
                 onDeckSnapshot?(snapshot, becameSlideShow, deckChanged)
             }
         } else {
-            connectedApp = nil
-            presentationName = nil
-            presentationPath = nil
-            currentSlideNumber = nil
-            totalSlides = nil
-            isSlideShowRunning = false
-            screenMode = .normal
+            let nextStatusLabel = isEnabled ? "PowerPoint · Keynote 창 대기 중" : "PPT 연동 꺼짐"
+            if connectedApp != nil { connectedApp = nil }
+            if presentationName != nil { presentationName = nil }
+            if presentationPath != nil { presentationPath = nil }
+            if currentSlideNumber != nil { currentSlideNumber = nil }
+            if totalSlides != nil { totalSlides = nil }
+            if isSlideShowRunning != false { isSlideShowRunning = false }
+            if screenMode != .normal { screenMode = .normal }
             lastDeckSignature = nil
             wasSlideShowRunning = false
-            statusLabel = isEnabled ? "PowerPoint · Keynote 창 대기 중" : "PPT 연동 꺼짐"
+            if statusLabel != nextStatusLabel { statusLabel = nextStatusLabel }
         }
     }
 
@@ -866,7 +872,7 @@ final class PPTSlideSyncMonitor: ObservableObject {
                 let snapshot = await Self.queryActiveSnapshot()
                 guard !Task.isCancelled, let self, self.isEnabled else { return }
                 self.applySnapshot(snapshot, notifySlideChange: true)
-                try? await Task.sleep(for: .milliseconds(900))
+                try? await Task.sleep(for: .milliseconds(1200))
             }
         }
     }

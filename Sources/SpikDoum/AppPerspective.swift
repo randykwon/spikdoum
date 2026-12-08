@@ -8,6 +8,7 @@ enum AppPerspective: String, CaseIterable, Identifiable, Codable, Sendable {
     case presentation
     case meeting
     case learning
+    case interview
 
     var id: String { rawValue }
 
@@ -17,6 +18,7 @@ enum AppPerspective: String, CaseIterable, Identifiable, Codable, Sendable {
         case .presentation: return "프레젠테이션"
         case .meeting: return "미팅"
         case .learning: return "온라인 교육"
+        case .interview: return "인터뷰"
         }
     }
 
@@ -26,6 +28,7 @@ enum AppPerspective: String, CaseIterable, Identifiable, Codable, Sendable {
         case .presentation: return "play.rectangle.on.rectangle"
         case .meeting: return "person.2.wave.2"
         case .learning: return "graduationcap"
+        case .interview: return "briefcase.fill"
         }
     }
 
@@ -35,6 +38,7 @@ enum AppPerspective: String, CaseIterable, Identifiable, Codable, Sendable {
         case .presentation: return .purple
         case .meeting: return .teal
         case .learning: return .indigo
+        case .interview: return .orange
         }
     }
 
@@ -44,6 +48,7 @@ enum AppPerspective: String, CaseIterable, Identifiable, Codable, Sendable {
         case .presentation: return "발표 타이머 · 큐카드 · 체크리스트 · Q&A"
         case .meeting: return "마이크 + Mac 양방향 · 구간 요약 · 코치"
         case .learning: return "Mac 소리 자막 · 키워드 단어장 · 복습 요약"
+        case .interview: return "면접관 질문 자동 감지 · STAR 답변 코치 · 경험 카드 · 역질문"
         }
     }
 
@@ -54,6 +59,7 @@ enum AppPerspective: String, CaseIterable, Identifiable, Codable, Sendable {
         case .presentation: return (false, false)
         case .meeting: return (true, false)
         case .learning: return (true, true)
+        case .interview: return (true, false)
         }
     }
 

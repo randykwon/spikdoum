@@ -1,7 +1,187 @@
 import Foundation
 import FoundationModels
 
+/// MainActor-confined memoization cache for heavy presentation view derivations
+/// (markdown cue-card parsing, readability formatting, speech-coverage evaluation,
+/// upcoming highlights, and narrative flow analysis) so SwiftUI redraws stay O(1).
+@MainActor
+final class PresentationRenderCache {
+    private var cachedNotesMarkdown: String?
+    private var cachedCards: [PresentationCueCard] = []
+    private var cachedFormattedByID: [String: CueCardFormattedContent] = [:]
+
+    private struct CoverageKey: Equatable {
+        var markdown: String
+        var transcriptLen: Int
+        var transcriptSuffix: String
+        var spansCount: Int
+        var lastSpanLen: Int
+        var translationsCount: Int
+        var lastTranslationLen: Int
+        var autoMentioned: [String: Date]
+        var manualOverrides: [String: Bool]
+    }
+    private var lastCoverageKey: CoverageKey?
+    private var cachedCoverageByID: [String: CueCardCoverageSummary] = [:]
+
+    private struct UpcomingKey: Equatable {
+        var markdown: String
+        var activeIndex: Int
+        var languageFilter: CueCardLanguageFilter
+    }
+    private var lastUpcomingKey: UpcomingKey?
+    private var cachedUpcoming: [CueCardUpcomingHighlight] = []
+
+    private struct FlowKey: Equatable {
+        var markdown: String
+        var targetMinutes: Int
+        var activeIndex: Int
+        var coverageByCardID: [String: CueCardCoverageSummary]
+        var sectionElapsed: [String: TimeInterval]
+    }
+    private var lastFlowKey: FlowKey?
+    private var cachedFlowMap: PresentationFlowMap?
+
+    func cards(for markdown: String) -> [PresentationCueCard] {
+        ensureNotesParsed(markdown)
+        return cachedCards
+    }
+
+    func formattedCard(for card: PresentationCueCard, in markdown: String) -> CueCardFormattedContent {
+        ensureNotesParsed(markdown)
+        if let hit = cachedFormattedByID[card.id] { return hit }
+        let formatted = CueCardReadabilityFormatter.format(card)
+        cachedFormattedByID[card.id] = formatted
+        return formatted
+    }
+
+    func coverageByCardID(
+        markdown: String,
+        conversation: Conversation?,
+        autoMentioned: [String: Date],
+        manualOverrides: [String: Bool],
+        trackSpeech: Bool
+    ) -> [String: CueCardCoverageSummary] {
+        guard trackSpeech else { return [:] }
+        ensureNotesParsed(markdown)
+        guard !cachedCards.isEmpty else { return [:] }
+
+        let transcript = conversation?.transcript ?? ""
+        let spans = conversation?.transcriptSpans ?? []
+        let translations = conversation?.translations ?? []
+        let key = CoverageKey(
+            markdown: markdown,
+            transcriptLen: transcript.count,
+            transcriptSuffix: String(transcript.suffix(64)),
+            spansCount: spans.count,
+            lastSpanLen: spans.last?.text.count ?? 0,
+            translationsCount: translations.count,
+            lastTranslationLen: translations.last?.translated.count ?? 0,
+            autoMentioned: autoMentioned,
+            manualOverrides: manualOverrides
+        )
+        if key == lastCoverageKey {
+            return cachedCoverageByID
+        }
+
+        let corpusText = CueCardSpeechTracker.presenterSpokenCorpus(
+            transcript: transcript,
+            spans: conversation?.transcriptSpans,
+            translations: conversation?.translations,
+            liveInterim: nil
+        )
+        let prepared = CueCardSpeechTracker.prepareCorpus(corpusText)
+        var map: [String: CueCardCoverageSummary] = [:]
+        map.reserveCapacity(cachedCards.count)
+        for card in cachedCards {
+            let formatted = cachedFormattedByID[card.id] ?? CueCardReadabilityFormatter.format(card)
+            map[card.id] = CueCardSpeechTracker.evaluate(
+                card: card,
+                formatted: formatted,
+                corpus: prepared,
+                autoMentioned: autoMentioned,
+                manualOverrides: manualOverrides
+            )
+        }
+        lastCoverageKey = key
+        cachedCoverageByID = map
+        return map
+    }
+
+    func upcomingHighlights(
+        markdown: String,
+        after activeIndex: Int,
+        languageFilter: CueCardLanguageFilter
+    ) -> [CueCardUpcomingHighlight] {
+        ensureNotesParsed(markdown)
+        guard activeIndex + 1 < cachedCards.count else { return [] }
+        let key = UpcomingKey(markdown: markdown, activeIndex: activeIndex, languageFilter: languageFilter)
+        if key == lastUpcomingKey {
+            return cachedUpcoming
+        }
+        let computed = CueCardReadabilityFormatter.upcomingHighlights(
+            cards: cachedCards,
+            after: activeIndex,
+            limit: max(1, cachedCards.count - activeIndex - 1),
+            maxBulletsPerSlide: 3,
+            languageFilter: languageFilter
+        )
+        lastUpcomingKey = key
+        cachedUpcoming = computed
+        return computed
+    }
+
+    func flowMap(
+        markdown: String,
+        targetMinutes: Int,
+        activeIndex: Int,
+        sectionElapsed: [String: TimeInterval],
+        coverageByCardID: [String: CueCardCoverageSummary]
+    ) -> PresentationFlowMap {
+        ensureNotesParsed(markdown)
+        let key = FlowKey(
+            markdown: markdown,
+            targetMinutes: targetMinutes,
+            activeIndex: activeIndex,
+            coverageByCardID: coverageByCardID,
+            sectionElapsed: sectionElapsed
+        )
+        if key == lastFlowKey, let cachedFlowMap {
+            return cachedFlowMap
+        }
+        let analyzed = PresentationFlowAnalyzer.analyze(
+            cards: cachedCards,
+            totalTargetMinutes: targetMinutes,
+            activeCardIndex: activeIndex,
+            sectionElapsed: sectionElapsed,
+            coverageByCardID: coverageByCardID
+        )
+        lastFlowKey = key
+        cachedFlowMap = analyzed
+        return analyzed
+    }
+
+    private func ensureNotesParsed(_ markdown: String) {
+        guard cachedNotesMarkdown != markdown else { return }
+        cachedNotesMarkdown = markdown
+        let parsed = PresentationNotesParser.parse(markdown)
+        cachedCards = parsed
+        var formattedMap: [String: CueCardFormattedContent] = [:]
+        formattedMap.reserveCapacity(parsed.count)
+        for card in parsed {
+            formattedMap[card.id] = CueCardReadabilityFormatter.format(card)
+        }
+        cachedFormattedByID = formattedMap
+        lastCoverageKey = nil
+        lastUpcomingKey = nil
+        lastFlowKey = nil
+    }
+}
+
 extension AppModel {
+    func cachedParsedCueCards(for markdown: String) -> [PresentationCueCard] {
+        presentationRenderCache.cards(for: markdown)
+    }
     var activePresentation: PresentationSession {
         current?.presentation ?? PresentationSession()
     }
@@ -23,8 +203,12 @@ extension AppModel {
         if perspective == .learning && next != .learning {
             stopLearningAutoCaptureLoop()
         }
+        if perspective == .interview && next != .interview {
+            interviewAnswerTimer.pause()
+        }
         perspective = next
         presentationError = nil
+        interviewError = nil
 
         // Apply recommended audio routing only when NOT actively listening (never interrupt live capture).
         if !listening && !starting, let audio = next.recommendedAudio {
@@ -73,6 +257,13 @@ extension AppModel {
             if changed && !listening {
                 presetNotice = "온라인 교육 모드 · Mac 소리 자막 · 조용한 강의 화면 기록 지원 (⌥⌘S)"
             }
+        case .interview:
+            if simpleFastMode { simpleFastMode = false }
+            coachStrategy = .interviewQA
+            ensureInterviewSession()
+            if changed && !listening {
+                presetNotice = "인터뷰 모드 · 면접관(Mac) + 내 마이크 양방향 · 질문 자동 감지 및 STAR 답변 코치 활성화"
+            }
         }
     }
 
@@ -82,6 +273,9 @@ extension AppModel {
         if conversations[index].presentation == nil {
             conversations[index].presentation = PresentationSession()
             scheduleSave()
+        }
+        if let pres = conversations[index].presentation {
+            presentationClock.sync(from: pres, running: presentationTimerRunning)
         }
     }
 
@@ -93,8 +287,16 @@ extension AppModel {
         guard let index = conversations.firstIndex(where: { $0.id == selectedID }),
               conversations[index].archivedAt == nil else { return }
         var session = conversations[index].presentation ?? PresentationSession()
+        // Preserve any unsaved clock ticks before mutating the session.
+        if presentationTimerRunning {
+            session.elapsedSeconds = max(session.elapsedSeconds, presentationClock.elapsedSeconds)
+            for (k, v) in presentationClock.sectionElapsed {
+                session.sectionElapsed[k] = max(session.sectionElapsed[k] ?? 0, v)
+            }
+        }
         body(&session)
         conversations[index].presentation = session
+        presentationClock.sync(from: session, running: presentationTimerRunning)
         if saveImmediately { save() } else { scheduleSave() }
     }
 
@@ -104,6 +306,7 @@ extension AppModel {
         guard !presentationTimerRunning, current?.archivedAt == nil else { return }
         ensurePresentationSession()
         presentationTimerRunning = true
+        presentationClock.sync(from: activePresentation, running: true)
         presentationTimerTask?.cancel()
         presentationTimerTask = Task { [weak self] in
             var ticks = 0
@@ -111,7 +314,7 @@ extension AppModel {
                 try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled, let self, self.presentationTimerRunning else { return }
                 ticks += 1
-                self.tickPresentationTimer(persistNow: ticks % 10 == 0)
+                self.tickPresentationTimer(persistNow: ticks % 15 == 0)
             }
         }
     }
@@ -122,15 +325,33 @@ extension AppModel {
             pausePresentationTimer()
             return
         }
-        var session = conversations[index].presentation ?? PresentationSession()
-        session.elapsedSeconds += 1
-        let cards = PresentationNotesParser.parse(session.notesMarkdown)
-        if !cards.isEmpty {
-            let safeIdx = min(max(0, session.activeCardIndex), cards.count - 1)
-            session.sectionElapsed[cards[safeIdx].id, default: 0] += 1
+        let session = conversations[index].presentation ?? PresentationSession()
+        let cards = cachedParsedCueCards(for: session.notesMarkdown)
+        let activeCardID: String? = cards.isEmpty
+            ? nil
+            : cards[min(max(0, session.activeCardIndex), cards.count - 1)].id
+
+        // Update ONLY the isolated PresentationClockStore every second (zero `conversations` invalidation!).
+        presentationClock.tick(activeCardID: activeCardID)
+
+        if persistNow {
+            flushPresentationClockToConversation(at: index, scheduleDiskSave: true)
         }
-        conversations[index].presentation = session
-        if persistNow { scheduleSave() }
+    }
+
+    func flushPresentationClockToConversation(at index: Int? = nil, scheduleDiskSave: Bool = false) {
+        let resolvedIdx = index ?? conversations.firstIndex(where: { $0.id == selectedID })
+        guard let idx = resolvedIdx,
+              conversations.indices.contains(idx),
+              conversations[idx].archivedAt == nil,
+              var session = conversations[idx].presentation else { return }
+        let changed = session.elapsedSeconds != presentationClock.elapsedSeconds
+            || session.sectionElapsed != presentationClock.sectionElapsed
+        guard changed else { return }
+        session.elapsedSeconds = presentationClock.elapsedSeconds
+        session.sectionElapsed = presentationClock.sectionElapsed
+        conversations[idx].presentation = session
+        if scheduleDiskSave { scheduleSave() }
     }
 
     func pausePresentationTimer() {
@@ -138,7 +359,8 @@ extension AppModel {
         presentationTimerTask = nil
         if presentationTimerRunning {
             presentationTimerRunning = false
-            scheduleSave()
+            presentationClock.isRunning = false
+            flushPresentationClockToConversation(scheduleDiskSave: true)
         }
     }
 
@@ -148,6 +370,7 @@ extension AppModel {
 
     func resetPresentationTimer() {
         pausePresentationTimer()
+        presentationClock.reset()
         mutatePresentation(saveImmediately: true) {
             $0.elapsedSeconds = 0
             $0.sectionElapsed = [:]
@@ -787,11 +1010,17 @@ extension AppModel {
 
     /// Evaluates the presenter's speech (plus live translations of presenter speech)
     /// against all presentation cue cards and persists newly mentioned cue points.
-    func syncPresentationCueCardCoverage(at index: Int) {
+    /// Throttled during rapid consecutive STT chunks so the MainActor stays responsive.
+    func syncPresentationCueCardCoverage(at index: Int, force: Bool = false) {
         guard conversations.indices.contains(index),
               var pres = conversations[index].presentation else { return }
-        let cards = PresentationNotesParser.parse(pres.notesMarkdown)
+        let now = Date()
+        if !force && now.timeIntervalSince(lastCueCoverageSyncAt) < 0.9 {
+            return
+        }
+        let cards = cachedParsedCueCards(for: pres.notesMarkdown)
         guard !cards.isEmpty else { return }
+        lastCueCoverageSyncAt = now
 
         let convo = conversations[index]
         let corpusText = CueCardSpeechTracker.presenterSpokenCorpus(
@@ -876,6 +1105,10 @@ extension AppModel {
             if sourceTag == "Mac 재생음" { return "강의 질문" }
             if sourceTag == "마이크" { return "학습 질문" }
             return fallback ?? "교육 질문"
+        case .interview:
+            if sourceTag == "Mac 재생음" { return "면접관 질문" }
+            if sourceTag == "마이크" { return "인터뷰 질문" }
+            return fallback ?? "면접 질문"
         case .standard:
             if sourceTag == "Mac 재생음" { return "상대 질문" }
             if sourceTag == "마이크" { return "대화 질문" }
@@ -889,6 +1122,7 @@ extension AppModel {
         case .presentation: return .yellow
         case .meeting: return .lavender
         case .learning: return .mint
+        case .interview: return .pink
         case .standard: return .yellow
         }
     }

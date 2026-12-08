@@ -269,8 +269,10 @@ struct CueCardQuickLineEditorView: View {
                 TextEditor(text: $rawDraftText)
                     .font(.system(size: max(13, min(18, cardFontSize - 2)), design: .default))
                     .scrollContentBackground(.hidden)
+                    .scrollIndicators(.visible)
                     .padding(10)
-                    .frame(minHeight: 160, maxHeight: .infinity)
+                    .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                    .layoutPriority(1)
                     .background(Color.orange.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
                     .overlay(
                         RoundedRectangle(cornerRadius: 10)
@@ -350,6 +352,7 @@ struct CueCardQuickLineEditorView: View {
                 .help("수정 내용을 큐카드에 저장하고 열려 있는 PowerPoint 슬라이드 #\(card.index + 1) 노트에 즉시 반영 (⌘↩)")
             }
         }
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
         .onAppear {
             loadFromCard()
         }
@@ -359,7 +362,7 @@ struct CueCardQuickLineEditorView: View {
     }
 
     private var lineByLineBody: some View {
-        ScrollView {
+        ScrollView(.vertical, showsIndicators: true) {
             VStack(alignment: .leading, spacing: 6) {
                 if lines.isEmpty {
                     HStack(spacing: 8) {
@@ -380,9 +383,13 @@ struct CueCardQuickLineEditorView: View {
                     }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(2)
         }
-        .frame(minHeight: 160, maxHeight: .infinity)
+        .scrollIndicators(.visible)
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+        .layoutPriority(1)
+        .clipped()
     }
 
     @ViewBuilder

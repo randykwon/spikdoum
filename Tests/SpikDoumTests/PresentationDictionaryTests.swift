@@ -1048,3 +1048,82 @@ import Testing
     #expect(flow.nodes[1].state == .current)
     #expect(!flow.nodes[1].isCardMentioned)
 }
+
+@Test @MainActor func presentationClockStoreAndRenderCacheAvoidRedundantWork() {
+    let clock = PresentationClockStore()
+    var session = PresentationSession()
+    session.elapsedSeconds = 12
+    session.sectionElapsed = ["card-0": 12]
+    clock.sync(from: session, running: true)
+    #expect(clock.elapsedSeconds == 12)
+    #expect(clock.isRunning)
+
+    clock.tick(activeCardID: "card-0")
+    #expect(clock.elapsedSeconds == 13)
+    #expect(clock.sectionElapsed["card-0"] == 13)
+
+    clock.reset()
+    #expect(clock.elapsedSeconds == 0)
+    #expect(clock.sectionElapsed.isEmpty)
+
+    let cache = PresentationRenderCache()
+    let md = """
+    # 1. Opening [1분]
+    - Welcome to the architecture review.
+
+    # 2. Results [2분]
+    - We cut latency by 35% across the pipeline.
+    """
+    let cards1 = cache.cards(for: md)
+    let cards2 = cache.cards(for: md)
+    #expect(cards1 == cards2)
+    #expect(cards1.count == 2)
+
+    var convo = Conversation(title: "Test")
+    convo.transcript = "Welcome to the architecture review."
+    let cov1 = cache.coverageByCardID(
+        markdown: md,
+        conversation: convo,
+        autoMentioned: [:],
+        manualOverrides: [:],
+        trackSpeech: true
+    )
+    let cov2 = cache.coverageByCardID(
+        markdown: md,
+        conversation: convo,
+        autoMentioned: [:],
+        manualOverrides: [:],
+        trackSpeech: true
+    )
+    #expect(cov1 == cov2)
+    #expect(cov1[cards1[0].id]?.isCardMentioned == true)
+    #expect(cov1[cards1[1].id]?.isCardMentioned == false)
+
+    let flow1 = cache.flowMap(
+        markdown: md,
+        targetMinutes: 3,
+        activeIndex: 1,
+        sectionElapsed: [:],
+        coverageByCardID: cov1
+    )
+    let flow2 = cache.flowMap(
+        markdown: md,
+        targetMinutes: 3,
+        activeIndex: 1,
+        sectionElapsed: [:],
+        coverageByCardID: cov2
+    )
+    #expect(flow1 == flow2)
+    #expect(flow1.mentionedCardCount == 1)
+
+    // Updating transcript invalidates coverage cache cleanly.
+    convo.transcript += "\nWe cut latency by 35% across the pipeline."
+    let cov3 = cache.coverageByCardID(
+        markdown: md,
+        conversation: convo,
+        autoMentioned: [:],
+        manualOverrides: [:],
+        trackSpeech: true
+    )
+    #expect(cov3[cards1[1].id]?.isCardMentioned == true)
+}

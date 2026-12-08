@@ -37,18 +37,90 @@ final class AudioLevelMonitor: ObservableObject {
     @Published var level: Double = 0
 }
 
+/// Dedicated ultra-lightweight observable clock for Presentation Mode's 1-second timer.
+/// Updating this store redraws ONLY the tiny countdown/pace-bar leaf views instead of mutating
+/// `AppModel.conversations` every second and invalidating the entire window & all presentation panels.
+@MainActor
+final class PresentationClockStore: ObservableObject {
+    @Published var elapsedSeconds: TimeInterval = 0
+    @Published var sectionElapsed: [String: TimeInterval] = [:]
+    @Published var isRunning: Bool = false
+
+    func sync(from session: PresentationSession, running: Bool) {
+        if elapsedSeconds != session.elapsedSeconds {
+            elapsedSeconds = session.elapsedSeconds
+        }
+        if sectionElapsed != session.sectionElapsed {
+            sectionElapsed = session.sectionElapsed
+        }
+        if isRunning != running {
+            isRunning = running
+        }
+    }
+
+    func tick(activeCardID: String?) {
+        elapsedSeconds += 1
+        if let activeCardID {
+            sectionElapsed[activeCardID, default: 0] += 1
+        }
+    }
+
+    func reset() {
+        if elapsedSeconds != 0 { elapsedSeconds = 0 }
+        if !sectionElapsed.isEmpty { sectionElapsed = [:] }
+    }
+}
+
 /// Dedicated ultra-lightweight observable store for live uncommitted STT hypotheses.
+/// A recently finalized STT utterance kept in `LiveSTTDisplayStore`'s rolling buffer
+/// so recognized sentences stay readable for 15-30+ seconds instead of vanishing on the next word.
+struct LiveSTTRecentUtterance: Identifiable, Equatable, Sendable {
+    let id: UUID
+    var text: String
+    let sourceTag: String?
+    var committedAt: Date
+
+    init(id: UUID = UUID(), text: String, sourceTag: String?, committedAt: Date = Date()) {
+        self.id = id
+        self.text = text
+        self.sourceTag = sourceTag
+        self.committedAt = committedAt
+    }
+}
+
 /// Updating this store redraws ONLY the live caption row (<0.2ms) instead of invalidating
 /// `ContentView`, the sidebar, `ConversationBlocks`, `SummaryScriptPanel`, or triggering disk saves.
 @MainActor
 final class LiveSTTDisplayStore: ObservableObject {
+    static let maxRecentUtterances = 8
+
     @Published private(set) var text: String = ""
     @Published private(set) var sourceTag: String? = nil
     @Published private(set) var lastCommittedText: String = ""
     @Published private(set) var lastCommittedSourceTag: String? = nil
+    @Published private(set) var recentUtterances: [LiveSTTRecentUtterance] = []
     @Published private(set) var updatedAt: Date = .distantPast
     private var perSource: [String: String] = [:]
     private var lastCommitAt: Date = .distantPast
+
+    /// Returns the active interim text for a specific source tag (e.g. `"Mac 재생음"`), or nil.
+    func interimText(forSourceTag tag: String?) -> String? {
+        let key = tag ?? "_default"
+        guard let value = perSource[key], !value.isEmpty else { return nil }
+        return value
+    }
+
+    /// Returns recent finalized utterances optionally filtered to a single source tag.
+    func recentLines(sourceTag filterTag: String? = nil, limit: Int = 4) -> [LiveSTTRecentUtterance] {
+        let filtered: [LiveSTTRecentUtterance]
+        if let filterTag {
+            filtered = recentUtterances.filter { $0.sourceTag == filterTag }
+        } else {
+            filtered = recentUtterances
+        }
+        guard filtered.count > limit else { return filtered }
+        return Array(filtered.suffix(limit))
+    }
 
     /// Continuous live caption text that seamlessly retains the latest committed sentence between
     /// consecutive STT chunks so the live STT window never flashes empty or reverts to an idle placeholder.
@@ -138,6 +210,7 @@ final class LiveSTTDisplayStore: ObservableObject {
         let now = Date()
         var nextCommitted = lastCommittedText
         var nextCommittedTag = lastCommittedSourceTag
+        var nextRecent = recentUtterances
         if !cleaned.isEmpty {
             let canAppend = !lastCommittedText.isEmpty
                 && lastCommittedSourceTag == sourceTag
@@ -148,16 +221,45 @@ final class LiveSTTDisplayStore: ObservableObject {
             nextCommitted = canAppend ? "\(lastCommittedText) \(cleaned)" : cleaned
             nextCommittedTag = sourceTag
             lastCommitAt = now
+
+            if let lastIdx = nextRecent.indices.last,
+               nextRecent[lastIdx].sourceTag == sourceTag {
+                let prev = nextRecent[lastIdx]
+                let prevLower = prev.text.lowercased()
+                let cleanLower = cleaned.lowercased()
+                let canMergeIntoRecent = now.timeIntervalSince(prev.committedAt) <= 5.0
+                    && !Self.endsWithSentencePunctuation(prev.text)
+                    && prev.text.count + 1 + cleaned.count <= 240
+                    && !cleanLower.hasPrefix(prevLower)
+                if prevLower == cleanLower {
+                    nextRecent[lastIdx].committedAt = now
+                } else if cleanLower.hasPrefix(prevLower) && cleaned.count > prev.text.count {
+                    nextRecent[lastIdx].text = cleaned
+                    nextRecent[lastIdx].committedAt = now
+                } else if canMergeIntoRecent {
+                    nextRecent[lastIdx].text = "\(prev.text) \(cleaned)"
+                    nextRecent[lastIdx].committedAt = now
+                } else {
+                    nextRecent.append(LiveSTTRecentUtterance(text: cleaned, sourceTag: sourceTag, committedAt: now))
+                }
+            } else {
+                nextRecent.append(LiveSTTRecentUtterance(text: cleaned, sourceTag: sourceTag, committedAt: now))
+            }
+            if nextRecent.count > Self.maxRecentUtterances {
+                nextRecent.removeFirst(nextRecent.count - Self.maxRecentUtterances)
+            }
         }
 
         if self.text != nextInterimText
             || self.sourceTag != nextInterimTag
             || self.lastCommittedText != nextCommitted
-            || self.lastCommittedSourceTag != nextCommittedTag {
+            || self.lastCommittedSourceTag != nextCommittedTag
+            || self.recentUtterances != nextRecent {
             self.text = nextInterimText
             self.sourceTag = nextInterimTag
             self.lastCommittedText = nextCommitted
             self.lastCommittedSourceTag = nextCommittedTag
+            self.recentUtterances = nextRecent
             self.updatedAt = now
         }
     }
@@ -169,11 +271,16 @@ final class LiveSTTDisplayStore: ObservableObject {
         }
         perSource.removeAll()
         lastCommitAt = .distantPast
-        if !text.isEmpty || self.sourceTag != nil || !lastCommittedText.isEmpty || lastCommittedSourceTag != nil {
+        if !text.isEmpty
+            || self.sourceTag != nil
+            || !lastCommittedText.isEmpty
+            || lastCommittedSourceTag != nil
+            || !recentUtterances.isEmpty {
             text = ""
             self.sourceTag = nil
             lastCommittedText = ""
             lastCommittedSourceTag = nil
+            recentUtterances = []
             updatedAt = .distantPast
         }
     }
@@ -191,6 +298,13 @@ final class AppModel: ObservableObject {
     let pptSlideSync = PPTSlideSyncMonitor()
     let presentationDictionary = PresentationDictionaryStore()
     let liveSTT = LiveSTTDisplayStore()
+    let presentationClock = PresentationClockStore()
+    let presentationRenderCache = PresentationRenderCache()
+    let interviewAnswerTimer = InterviewAnswerTimerStore()
+    let interviewLiveTurn = InterviewLiveTurnStore()
+    let interviewRenderCache = InterviewRenderCache()
+    var uiPrefsSaveTask: Task<Void, Never>? = nil
+    var lastCueCoverageSyncAt: Date = .distantPast
     let questionAudioRecorder = QuestionAudioClipRecorder()
     let learningCapturer = LearningWindowCapturer()
     let slidePreviewCapturer = PresentationSlidePreviewCapturer()
@@ -212,6 +326,20 @@ final class AppModel: ObservableObject {
     @Published var recommendingPresentation = false
     @Published var presentationRecommendation: PresentationRecommendation? = nil
     @Published var presentationError: String?
+    @Published var interviewError: String? = nil
+    @Published var loadingInterviewQAIDs: Set<UUID> = []
+    var activeInterviewerTurn: InterviewLiveTurn? {
+        get { interviewLiveTurn.turn }
+        set {
+            if interviewLiveTurn.turn != newValue {
+                interviewLiveTurn.turn = newValue
+            }
+        }
+    }
+    var interviewAnswerTokens: [UUID: UUID] = [:]
+    var interviewTurnSettleTask: Task<Void, Never>? = nil
+    var interviewFollowUpRegenTask: Task<Void, Never>? = nil
+    var lastFinalizedInterviewerTurn: (qaItemID: UUID, speakerKey: String, finalizedAt: Date)? = nil
     @Published var linkedPPTNotesPendingUpdate: String? = nil
     @Published var cueLineSuggestions: [String: CueCardPhraseSuggestionResult] = [:]
     @Published var loadingCueLineSuggestionKeys: Set<String> = []
@@ -286,10 +414,36 @@ final class AppModel: ObservableObject {
     @Published var deletionMode = DeletionMode(rawValue: UserDefaults.standard.string(forKey: "conversationDeletionMode") ?? "") ?? .archive {
         didSet { UserDefaults.standard.set(deletionMode.rawValue, forKey: "conversationDeletionMode") }
     }
-    @Published var panelTypography = PanelTypography.load() { didSet { panelTypography.save() } }
-    @Published var panelLayout = PanelLayout.load() { didSet { panelLayout.save() } }
+    @Published var panelTypography = PanelTypography.load() {
+        didSet {
+            guard oldValue != panelTypography else { return }
+            scheduleUIPrefsSave()
+        }
+    }
+    @Published var panelLayout = PanelLayout.load() {
+        didSet {
+            guard oldValue != panelLayout else { return }
+            scheduleUIPrefsSave()
+        }
+    }
     var cueCardToken = UUID()
-    @Published var sttAppearance = STTAppearance.load() { didSet { sttAppearance.save() } }
+    @Published var sttAppearance = STTAppearance.load() {
+        didSet {
+            guard oldValue != sttAppearance else { return }
+            scheduleUIPrefsSave()
+        }
+    }
+
+    private func scheduleUIPrefsSave() {
+        uiPrefsSaveTask?.cancel()
+        uiPrefsSaveTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, let self else { return }
+            self.panelTypography.save()
+            self.panelLayout.save()
+            self.sttAppearance.save()
+        }
+    }
     @Published var settings = EngineSettings.load() {
         didSet {
             settings.save()
@@ -1018,6 +1172,13 @@ final class AppModel: ObservableObject {
 
     @Published private(set) var cachedModelStatus: String? = nil
     var current: Conversation? { conversations.first { $0.id == selectedID } }
+
+    /// Normal presentation mode (outside Q&A) and Interview Helper Mode have their own dedicated
+    /// coaching flow (or no Coach/Keywords/Summary panel on screen). Skipping generic background LLM
+    /// loops keeps CPU/GPU/ANE dedicated to real-time STT, interview answers, and UI smoothness.
+    var shouldSuppressBackgroundLLMForPresentation: Bool {
+        (perspective == .presentation && !activePresentation.inQAMode) || perspective == .interview
+    }
     var modelStatus: String? { cachedModelStatus }
 
     func refreshModelStatus() {
@@ -1296,6 +1457,7 @@ final class AppModel: ObservableObject {
         conversations.insert(item, at: 0)
         selectedID = item.id
         liveSTT.clear()
+        presentationClock.reset()
         lastContext = ""
         detectedSTTLanguage = nil
         detectedLanguageConfidence = nil
@@ -1315,6 +1477,11 @@ final class AppModel: ObservableObject {
         translationPreview = nil
         liveSTT.clear()
         selectedID = id
+        if let pres = current?.presentation {
+            presentationClock.sync(from: pres, running: false)
+        } else {
+            presentationClock.reset()
+        }
         lastContext = current?.advice.last?.sourceSnapshot ?? (current?.advice.isEmpty == false ? current?.transcript ?? "" : "")
         lastAdviceAttempt = .distantPast
         scheduleTranslation()
@@ -1364,6 +1531,10 @@ final class AppModel: ObservableObject {
     }
 
     func updateText(_ text: String) {
+        updateText(text, handleInterviewSpan: true)
+    }
+
+    func updateText(_ text: String, handleInterviewSpan: Bool) {
         guard let index = conversations.firstIndex(where: { $0.id == selectedID }), conversations[index].archivedAt == nil else { return }
         let previous = conversations[index].transcript
         guard previous != text else { return }
@@ -1380,6 +1551,9 @@ final class AppModel: ObservableObject {
         if conversations[index].presentation != nil {
             syncPresentationChecklist(with: text, at: index)
         }
+        if perspective == .interview && handleInterviewSpan {
+            detectAndAutoCaptureInterviewQuestion(at: index)
+        }
         if autoCaptureQuestions {
             detectAndAutoCaptureQuestion(at: index)
         }
@@ -1387,7 +1561,7 @@ final class AppModel: ObservableObject {
         if conversations[index].title == "새 대화", text.count > 5 { conversations[index].title = String(text.prefix(24)) }
         scheduleSave()
         scheduleTranslation()
-        if !simpleFastMode {
+        if !simpleFastMode && !shouldSuppressBackgroundLLMForPresentation {
             scheduleResponse()
             summaryDebounce?.cancel()
             summaryDebounce = Task { [weak self] in

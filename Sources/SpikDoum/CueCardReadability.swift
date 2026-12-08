@@ -26,25 +26,25 @@ enum CueCardSpacingMode: String, CaseIterable, Identifiable, Sendable {
 
     func lineSpacing(for fontSize: Double) -> CGFloat {
         switch self {
-        case .compact: return max(2, CGFloat(fontSize) * 0.14)
-        case .comfortable: return max(3.5, CGFloat(fontSize) * 0.22)
-        case .teleprompter: return max(6, CGFloat(fontSize) * 0.34)
+        case .compact: return max(1.5, CGFloat(fontSize) * 0.10)
+        case .comfortable: return max(2.5, CGFloat(fontSize) * 0.16)
+        case .teleprompter: return max(4.5, CGFloat(fontSize) * 0.26)
         }
     }
 
     var itemSpacing: CGFloat {
         switch self {
-        case .compact: return 2
-        case .comfortable: return 4
-        case .teleprompter: return 8
+        case .compact: return 1
+        case .comfortable: return 2
+        case .teleprompter: return 5
         }
     }
 
     var rowVerticalPadding: CGFloat {
         switch self {
-        case .compact: return 3
-        case .comfortable: return 5
-        case .teleprompter: return 8
+        case .compact: return 1.5
+        case .comfortable: return 3
+        case .teleprompter: return 5.5
         }
     }
 
@@ -657,6 +657,52 @@ struct CueCardSpokenLineText: View {
         let base = Text(combinedAttributed)
             .font(.system(size: fontSize, weight: isMentioned ? .regular : (isActive ? .semibold : .medium)))
             .foregroundStyle(isMentioned ? .secondary : .primary)
+            .lineSpacing(lineSpacing)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+        if selectable {
+            base.textSelection(.enabled)
+        } else {
+            base
+        }
+    }
+}
+
+/// Pure, non-observing leaf view for card-unit cue card lines.
+/// Unlike `CueCardSpokenLineText`, this view does NOT subscribe to `LiveSTTDisplayStore`,
+/// preventing 10-25 cue-card rows from rebuilding `AttributedString` on every 200ms STT interim tick.
+struct CueCardStaticLineText: View {
+    let leadLabel: String?
+    let text: String
+    let fontSize: Double
+    let lineSpacing: CGFloat
+    let highlightMetrics: Bool
+    let accentColor: Color
+    let isActive: Bool
+    var selectable: Bool = true
+
+    private var combinedAttributed: AttributedString {
+        var result = AttributedString()
+        if let leadLabel, !leadLabel.isEmpty {
+            var prefix = AttributedString("\(leadLabel): ")
+            prefix.font = .system(size: fontSize, weight: .bold)
+            prefix.foregroundColor = accentColor
+            result.append(prefix)
+        }
+        result.append(CueCardReadabilityFormatter.styledAttributedText(
+            text,
+            fontSize: fontSize,
+            highlightMetrics: highlightMetrics,
+            accentColor: accentColor
+        ))
+        return result
+    }
+
+    var body: some View {
+        let base = Text(combinedAttributed)
+            .font(.system(size: fontSize, weight: isActive ? .semibold : .medium))
+            .foregroundStyle(.primary)
             .lineSpacing(lineSpacing)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)

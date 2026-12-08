@@ -63,6 +63,7 @@ struct Conversation: Codable, Identifiable {
     var audioClips: [AudioClipRecord]? = nil
     var organizedScript: OrganizedScript? = nil
     var presentation: PresentationSession? = nil
+    var interview: InterviewSession? = nil
     var screenCaptures: [LearningScreenCapture]? = nil
     var allKeywords: [String] {
         KeywordPolicy.merged(current: keywords, history: keywordHistory ?? [])

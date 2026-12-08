@@ -2,8 +2,14 @@ import Foundation
 import Translation
 
 extension AppModel {
-    var translationSilenceFlushSeconds: TimeInterval { simpleFastMode ? 1.5 : 2.0 }
-    var translationMaxWaitSeconds: TimeInterval { simpleFastMode ? 4.5 : 6.0 }
+    var translationSilenceFlushSeconds: TimeInterval {
+        if perspective == .interview { return 1.0 }
+        return simpleFastMode ? 1.5 : 2.0
+    }
+    var translationMaxWaitSeconds: TimeInterval {
+        if perspective == .interview { return 3.2 }
+        return simpleFastMode ? 4.5 : 6.0
+    }
 
     func scheduleTranslation(immediate: Bool = false) {
         if immediate {
@@ -14,7 +20,7 @@ extension AppModel {
         }
         // Coalesce rapid STT updates briefly without postponing translation during continuous speech.
         guard translationDebounce == nil else { return }
-        let delayMS = simpleFastMode ? 80 : 150
+        let delayMS = (simpleFastMode || perspective == .interview) ? 80 : 150
         translationDebounce = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(delayMS))
             guard !Task.isCancelled, let self else { return }

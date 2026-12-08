@@ -29,6 +29,7 @@ struct PresentationFlowPanelView: View {
     let targetMinutes: Int
     let sectionElapsed: [String: TimeInterval]
     let coverageByCardID: [String: CueCardCoverageSummary]
+    var precomputedFlow: PresentationFlowMap? = nil
     let onSelectCard: (Int) -> Void
 
     @AppStorage("presentationFlowLayoutModeV1") private var layoutModeRaw: String = PresentationFlowLayoutMode.vertical.rawValue
@@ -40,7 +41,7 @@ struct PresentationFlowPanelView: View {
     }
 
     var body: some View {
-        let flow = PresentationFlowAnalyzer.analyze(
+        let flow = precomputedFlow ?? PresentationFlowAnalyzer.analyze(
             cards: cards,
             totalTargetMinutes: targetMinutes,
             activeCardIndex: activeIndex,

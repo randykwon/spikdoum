@@ -311,6 +311,32 @@ enum PresentationQAPanelKind: String, CaseIterable, Codable, Identifiable, Equat
     static let defaultColumns: [[Self]] = [[.cueCards], [.qaTranslation, .qaCoach]]
 }
 
+enum InterviewPanelKind: String, CaseIterable, Codable, Identifiable, Equatable, Hashable, Sendable {
+    case liveFeed
+    case answerCoach
+    case toolkit
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .liveFeed: return "실시간 면접관 질문 · 자막"
+        case .answerCoach: return "AI 답변 어시스턴트"
+        case .toolkit: return "STAR 경험 카드 · 역질문"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .liveFeed: return "waveform.badge.mic"
+        case .answerCoach: return "sparkles"
+        case .toolkit: return "star.square.on.square"
+        }
+    }
+
+    static let defaultColumns: [[Self]] = [[.liveFeed], [.answerCoach], [.toolkit]]
+}
+
 enum LinkedDockPanelKind: String, CaseIterable, Codable, Identifiable, Equatable, Hashable, Sendable {
     case main
     case coach
@@ -397,6 +423,7 @@ struct PanelLayout: Codable, Equatable, Sendable {
 
     var presentationDock: DockColumnLayout<PresentationPanelKind> = DockColumnLayout(columns: PresentationPanelKind.defaultColumns)
     var presentationQADock: DockColumnLayout<PresentationQAPanelKind> = DockColumnLayout(columns: PresentationQAPanelKind.defaultColumns)
+    var interviewDock: DockColumnLayout<InterviewPanelKind> = DockColumnLayout(columns: InterviewPanelKind.defaultColumns)
     var linkedDock: DockColumnLayout<LinkedDockPanelKind> = DockColumnLayout(columns: LinkedDockPanelKind.defaultColumns)
     var splitDock: DockColumnLayout<SplitDockPanelKind> = DockColumnLayout(columns: SplitDockPanelKind.defaultColumns)
 
@@ -408,6 +435,7 @@ struct PanelLayout: Codable, Equatable, Sendable {
         hiddenPanels: Set<HideablePanel> = [],
         presentationDock: DockColumnLayout<PresentationPanelKind>? = nil,
         presentationQADock: DockColumnLayout<PresentationQAPanelKind>? = nil,
+        interviewDock: DockColumnLayout<InterviewPanelKind>? = nil,
         linkedDock: DockColumnLayout<LinkedDockPanelKind>? = nil,
         splitDock: DockColumnLayout<SplitDockPanelKind>? = nil
     ) {
@@ -430,6 +458,11 @@ struct PanelLayout: Codable, Equatable, Sendable {
             presentationQADock?.columns ?? PresentationQAPanelKind.defaultColumns,
             allPanels: PresentationQAPanelKind.allCases,
             defaultColumns: PresentationQAPanelKind.defaultColumns
+        )
+        self.interviewDock = DockColumnLayout.normalized(
+            interviewDock?.columns ?? InterviewPanelKind.defaultColumns,
+            allPanels: InterviewPanelKind.allCases,
+            defaultColumns: InterviewPanelKind.defaultColumns
         )
         let derivedLinkedCols: [[LinkedDockPanelKind]] = normLinked.map { item in
             switch item {
@@ -462,7 +495,7 @@ struct PanelLayout: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case splitOrder, linkedSummaryOnLeft, linkedOrder, summaryScriptReversed, hiddenPanels
-        case presentationDock, presentationQADock, linkedDock, splitDock
+        case presentationDock, presentationQADock, interviewDock, linkedDock, splitDock
     }
 
     init(from decoder: Decoder) throws {
@@ -474,6 +507,7 @@ struct PanelLayout: Codable, Equatable, Sendable {
         let hidden = try values.decodeIfPresent(Set<HideablePanel>.self, forKey: .hiddenPanels) ?? []
         let presDock = try values.decodeIfPresent(DockColumnLayout<PresentationPanelKind>.self, forKey: .presentationDock)
         let presQADock = try values.decodeIfPresent(DockColumnLayout<PresentationQAPanelKind>.self, forKey: .presentationQADock)
+        let intDock = try values.decodeIfPresent(DockColumnLayout<InterviewPanelKind>.self, forKey: .interviewDock)
         let lnkDock = try values.decodeIfPresent(DockColumnLayout<LinkedDockPanelKind>.self, forKey: .linkedDock)
         let splDock = try values.decodeIfPresent(DockColumnLayout<SplitDockPanelKind>.self, forKey: .splitDock)
         self.init(
@@ -484,6 +518,7 @@ struct PanelLayout: Codable, Equatable, Sendable {
             hiddenPanels: hidden,
             presentationDock: presDock,
             presentationQADock: presQADock,
+            interviewDock: intDock,
             linkedDock: lnkDock,
             splitDock: splDock
         )
@@ -655,6 +690,7 @@ struct PanelLayout: Codable, Equatable, Sendable {
         hiddenPanels = []
         presentationDock = DockColumnLayout(columns: PresentationPanelKind.defaultColumns)
         presentationQADock = DockColumnLayout(columns: PresentationQAPanelKind.defaultColumns)
+        interviewDock = DockColumnLayout(columns: InterviewPanelKind.defaultColumns)
         linkedDock = DockColumnLayout(columns: LinkedDockPanelKind.defaultColumns)
         splitDock = DockColumnLayout(columns: SplitDockPanelKind.defaultColumns)
     }
@@ -662,6 +698,10 @@ struct PanelLayout: Codable, Equatable, Sendable {
     mutating func resetPresentationDock() {
         presentationDock = DockColumnLayout(columns: PresentationPanelKind.defaultColumns)
         presentationQADock = DockColumnLayout(columns: PresentationQAPanelKind.defaultColumns)
+    }
+
+    mutating func resetInterviewDock() {
+        interviewDock = DockColumnLayout(columns: InterviewPanelKind.defaultColumns)
     }
 
     static func load(defaults: UserDefaults = .standard) -> Self {
@@ -820,7 +860,10 @@ struct DockPanelDropTargetModifier: ViewModifier {
             .onGeometryChange(for: CGFloat.self) { proxy in
                 proxy.size.height
             } action: { newHeight in
-                panelHeight = max(80, newHeight)
+                let clamped = max(80, newHeight)
+                if abs(clamped - panelHeight) >= 24 {
+                    panelHeight = clamped
+                }
             }
             .overlay {
                 if let zone = activeZone {
