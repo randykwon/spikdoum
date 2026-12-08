@@ -25,6 +25,7 @@ struct InterviewWorkspaceView: View {
     @AppStorage("interviewLiveInterviewerOnlyV1") private var liveInterviewerOnly: Bool = false
     @AppStorage("interviewShowLiveFeedPanelV1") private var showLiveFeedPanel: Bool = true
     @AppStorage("interviewShowLiveSubtitleBoardV1") private var showLiveSubtitleBoard: Bool = true
+    @AppStorage("interviewCoachLineSpacingV1") private var coachLineSpacing: Double = 1.5
     @State private var collapsedSpeakerKeys: Set<String> = []
     @State private var pinnedPreparedAnswerID: UUID? = nil
     @State private var isReadingFrozen: Bool = false
@@ -525,6 +526,56 @@ struct InterviewWorkspaceView: View {
     private var feedFont: CGFloat { CGFloat(model.panelTypography.interviewFeed) }
     private var coachFont: CGFloat { CGFloat(model.panelTypography.interviewCoach) }
     private var toolkitFont: CGFloat { CGFloat(model.panelTypography.interviewToolkit) }
+    private var coachLineSpacingCG: CGFloat { CGFloat(min(12.0, max(0.0, coachLineSpacing))) }
+    private var coachParagraphSpacing: CGFloat { max(2, coachLineSpacingCG * 1.4 + 2) }
+    private var coachBulletSpacing: CGFloat { max(2, coachLineSpacingCG * 1.1 + 2) }
+
+    /// Splits answer text on blank lines (`\n\n`) so Markdown paragraph gaps shrink smoothly
+    /// with the user's vertical line-spacing control instead of rendering fixed full-height empty lines.
+    static func normalizedCoachParagraphs(from raw: String) -> [String] {
+        let unified = raw
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .replacingOccurrences(of: #"\n[ \t]*\n+"#, with: "\n\n", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !unified.isEmpty else { return [] }
+        return unified
+            .components(separatedBy: "\n\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    @ViewBuilder
+    private func coachBodyText(
+        _ text: String,
+        size: CGFloat,
+        weight: Font.Weight = .regular,
+        color: Color = .primary
+    ) -> some View {
+        let paragraphs = Self.normalizedCoachParagraphs(from: text)
+        if paragraphs.count <= 1 {
+            Text(paragraphs.first ?? text)
+                .font(.system(size: size, weight: weight))
+                .foregroundStyle(color)
+                .lineSpacing(coachLineSpacingCG)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            VStack(alignment: .leading, spacing: coachParagraphSpacing) {
+                ForEach(Array(paragraphs.enumerated()), id: \.offset) { _, para in
+                    Text(para)
+                        .font(.system(size: size, weight: weight))
+                        .foregroundStyle(color)
+                        .lineSpacing(coachLineSpacingCG)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
 
     private func interviewDockPanelView(
         _ panel: InterviewPanelKind,
@@ -600,13 +651,22 @@ struct InterviewWorkspaceView: View {
                 defaultValue: 14
             )
         case .answerCoach:
-            PanelInlineFontStepper(
-                title: "AI 답변 · 스크립트",
-                value: $model.panelTypography.interviewCoach,
-                range: 12...36,
-                step: 1,
-                defaultValue: 16
-            )
+            HStack(spacing: 4) {
+                PanelInlineLineSpacingStepper(
+                    title: "AI 답변 · 스크립트",
+                    value: $coachLineSpacing,
+                    range: 0...12,
+                    step: 0.5,
+                    defaultValue: 1.5
+                )
+                PanelInlineFontStepper(
+                    title: "AI 답변 · 스크립트",
+                    value: $model.panelTypography.interviewCoach,
+                    range: 12...36,
+                    step: 1,
+                    defaultValue: 16
+                )
+            }
         case .toolkit:
             PanelInlineFontStepper(
                 title: "내 답변 · STAR",
@@ -1697,13 +1757,7 @@ struct InterviewWorkspaceView: View {
                         Spacer()
                         copyMiniButton(text: answer.englishAnswer, id: "prep-\(answer.id)")
                     }
-                    Text(answer.englishAnswer)
-                        .font(.system(size: coachFont + 1, weight: .medium))
-                        .foregroundStyle(.primary)
-                        .lineSpacing(max(3.5, coachFont * 0.24))
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    coachBodyText(answer.englishAnswer, size: coachFont + 1, weight: .medium, color: .primary)
                 }
                 .padding(10)
                 .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 9))
@@ -1737,19 +1791,13 @@ struct InterviewWorkspaceView: View {
 
                     if showSpotlightDetails {
                         if !answer.koreanNotes.isEmpty {
-                            VStack(alignment: .leading, spacing: 4) {
+                            VStack(alignment: .leading, spacing: coachBulletSpacing) {
                                 ForEach(Array(answer.koreanNotes.enumerated()), id: \.offset) { _, note in
                                     HStack(alignment: .top, spacing: 6) {
                                         Text("•")
                                             .font(.system(size: max(11.5, coachFont - 1.5), weight: .bold))
                                             .foregroundStyle(.teal)
-                                        Text(note)
-                                            .font(.system(size: max(11.5, coachFont - 1.5)))
-                                            .foregroundStyle(.primary.opacity(0.9))
-                                            .lineSpacing(max(2, coachFont * 0.16))
-                                            .textSelection(.enabled)
-                                            .fixedSize(horizontal: false, vertical: true)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                        coachBodyText(note, size: max(11.5, coachFont - 1.5), weight: .regular, color: .primary.opacity(0.9))
                                     }
                                 }
                             }
@@ -1764,13 +1812,7 @@ struct InterviewWorkspaceView: View {
                                     Spacer()
                                     copyMiniButton(text: answer.followUpOrBackup, id: "prep-fu-\(answer.id)")
                                 }
-                                Text(answer.followUpOrBackup)
-                                    .font(.system(size: max(11.5, coachFont - 1.5)))
-                                    .foregroundStyle(.primary.opacity(0.9))
-                                    .lineSpacing(max(2.5, coachFont * 0.18))
-                                    .textSelection(.enabled)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                coachBodyText(answer.followUpOrBackup, size: max(11.5, coachFont - 1.5), weight: .regular, color: .primary.opacity(0.9))
                             }
                             .padding(8)
                             .background(Color.indigo.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
@@ -2043,20 +2085,14 @@ struct InterviewWorkspaceView: View {
                             Spacer()
                             copyMiniButton(text: answer.headline, id: "\(item.id)-headline")
                         }
-                        Text(answer.headline)
-                            .font(.system(size: coachFont + 1, weight: .semibold))
-                            .foregroundStyle(.primary)
-                            .lineSpacing(max(2.5, coachFont * 0.2))
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        coachBodyText(answer.headline, size: coachFont + 1, weight: .semibold, color: .primary)
                     }
                     .padding(9)
                     .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
 
                     // STAR Spoken Bullets
                     if !answer.starBullets.isEmpty {
-                        VStack(alignment: .leading, spacing: 5) {
+                        VStack(alignment: .leading, spacing: coachBulletSpacing) {
                             Text("말하기 포인트 (STAR)")
                                 .font(.caption2.bold())
                                 .foregroundStyle(.secondary)
@@ -2069,13 +2105,7 @@ struct InterviewWorkspaceView: View {
                                         .frame(width: badgeSize, height: badgeSize)
                                         .background(Color.orange.opacity(0.14), in: Circle())
                                         .padding(.top, 1)
-                                    Text(bullet)
-                                        .font(.system(size: coachFont, weight: .medium))
-                                        .foregroundStyle(.primary)
-                                        .lineSpacing(max(2.5, coachFont * 0.18))
-                                        .textSelection(.enabled)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    coachBodyText(bullet, size: coachFont, weight: .medium, color: .primary)
                                 }
                             }
                         }
@@ -2091,13 +2121,7 @@ struct InterviewWorkspaceView: View {
                                 Spacer()
                                 copyMiniButton(text: eng, id: "\(item.id)-en")
                             }
-                            Text(eng)
-                                .font(.system(size: coachFont, weight: .medium))
-                                .foregroundStyle(.primary)
-                                .lineSpacing(max(3, coachFont * 0.22))
-                                .textSelection(.enabled)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                            coachBodyText(eng, size: coachFont, weight: .medium, color: .primary)
                         }
                         .padding(9)
                         .background(Color.indigo.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
@@ -2115,12 +2139,7 @@ struct InterviewWorkspaceView: View {
                                 Text("예상 꼬리질문 · 대비")
                                     .font(.caption2.bold())
                                     .foregroundStyle(.teal)
-                                Text(followUp)
-                                    .font(.system(size: max(11.5, coachFont - 1.5)))
-                                    .foregroundStyle(.primary.opacity(0.88))
-                                    .lineSpacing(max(2, coachFont * 0.16))
-                                    .textSelection(.enabled)
-                                    .fixedSize(horizontal: false, vertical: true)
+                                coachBodyText(followUp, size: max(11.5, coachFont - 1.5), weight: .regular, color: .primary.opacity(0.88))
                             }
                         }
                         .padding(8)

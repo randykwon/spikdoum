@@ -227,3 +227,107 @@ struct PanelInlineFontStepper: View {
         .background(Color.secondary.opacity(0.09), in: Capsule())
     }
 }
+
+/// Compact inline vertical line-spacing stepper (`↕ − 1.5 +`) matching `PanelInlineFontStepper`,
+/// with a popover slider and quick tightness presets (`아주 좁게 / 좁게 / 보통 / 넓게`).
+struct PanelInlineLineSpacingStepper: View {
+    let title: String
+    @Binding var value: Double
+    var range: ClosedRange<Double> = 0...12
+    var step: Double = 0.5
+    var defaultValue: Double = 1.5
+    @State private var showingPopover = false
+
+    private var formattedValue: String {
+        if value.truncatingRemainder(dividingBy: 1) == 0 {
+            return "\(Int(value))"
+        }
+        return String(format: "%.1f", value)
+    }
+
+    var body: some View {
+        HStack(spacing: 1) {
+            Button {
+                value = max(range.lowerBound, ((value - step) * 2).rounded() / 2)
+            } label: {
+                Image(systemName: "arrow.down.and.line.horizontal.and.arrow.up")
+                    .font(.system(size: 9, weight: .semibold))
+                    .frame(width: 18, height: 17)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(value <= range.lowerBound ? .quaternary : .secondary)
+            .disabled(value <= range.lowerBound)
+            .help("문장 세로 간격 좁게")
+
+            Button {
+                showingPopover.toggle()
+            } label: {
+                HStack(spacing: 2) {
+                    Image(systemName: "line.3.horizontal")
+                        .font(.system(size: 8.5, weight: .semibold))
+                    Text(formattedValue)
+                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                }
+                .foregroundStyle(.secondary)
+                .frame(minWidth: 28)
+            }
+            .buttonStyle(.plain)
+            .help("문장 세로 간격 조절 슬라이더 및 프리셋")
+            .popover(isPresented: $showingPopover, arrowEdge: .bottom) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("\(title) 문장 세로 간격").font(.headline)
+                        Spacer()
+                        Button("기본값") { value = defaultValue }.controlSize(.small)
+                    }
+                    HStack(spacing: 8) {
+                        Button("−") {
+                            value = max(range.lowerBound, ((value - step) * 2).rounded() / 2)
+                        }
+                        .controlSize(.small)
+                        .disabled(value <= range.lowerBound)
+                        Slider(value: $value, in: range, step: step)
+                            .frame(width: 150)
+                            .accessibilityLabel(title + " 문장 세로 간격")
+                        Button("+") {
+                            value = min(range.upperBound, ((value + step) * 2).rounded() / 2)
+                        }
+                        .controlSize(.small)
+                        .disabled(value >= range.upperBound)
+                        Text("\(formattedValue)pt")
+                            .font(.caption.bold())
+                            .monospacedDigit()
+                            .frame(width: 38, alignment: .trailing)
+                    }
+                    HStack(spacing: 6) {
+                        ForEach([("아주 좁게", 0.0), ("좁게", 1.5), ("보통", 3.5), ("넓게", 6.0)], id: \.0) { label, preset in
+                            let active = abs(value - preset) < 0.25
+                            Button(label) {
+                                value = preset
+                            }
+                            .controlSize(.mini)
+                            .buttonStyle(.bordered)
+                            .tint(active ? .teal : .secondary)
+                        }
+                    }
+                }
+                .padding(14)
+            }
+
+            Button {
+                value = min(range.upperBound, ((value + step) * 2).rounded() / 2)
+            } label: {
+                Image(systemName: "arrow.up.and.line.horizontal.and.arrow.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .frame(width: 18, height: 17)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(value >= range.upperBound ? .quaternary : .secondary)
+            .disabled(value >= range.upperBound)
+            .help("문장 세로 간격 넓게")
+        }
+        .padding(.horizontal, 4)
+        .padding(.vertical, 1.5)
+        .background(Color.secondary.opacity(0.09), in: Capsule())
+    }
+}

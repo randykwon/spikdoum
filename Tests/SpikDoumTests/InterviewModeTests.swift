@@ -1016,3 +1016,13 @@ import Foundation
     )
     #expect(previewEntries.first?.translated == "장애 사후 분석은 어떻게 진행하시나요?")
 }
+
+@Test @MainActor func interviewCoachParagraphNormalizationStripsExcessBlankLines() {
+    let raw = "First sentence here.\n\n   \nSecond paragraph line 1.\nSecond paragraph line 2.\r\n\r\n\r\nThird paragraph."
+    let paragraphs = InterviewWorkspaceView.normalizedCoachParagraphs(from: raw)
+    #expect(paragraphs == [
+        "First sentence here.",
+        "Second paragraph line 1.\nSecond paragraph line 2.",
+        "Third paragraph."
+    ])
+}
