@@ -614,13 +614,21 @@ extension AppModel {
 
     func importPPTXPresentation() {
         guard let url = PPTXSlideImporter.pickPPTXFile() else { return }
+        importPPTXPresentation(from: url, displayDeckName: nil, archiveToKnowledgeBank: true)
+    }
+
+    func importPPTXPresentation(
+        from url: URL,
+        displayDeckName: String? = nil,
+        archiveToKnowledgeBank: Bool = true
+    ) {
         do {
             let slides = try PPTXSlideImporter.importPPTX(from: url)
             let targetMins = activePresentation.targetMinutes
             let markdown = PPTXSlideImporter.formatAsCueCardMarkdown(slides: slides, totalMinutes: targetMins)
             let notesCount = slides.filter { !$0.speakerNotes.isEmpty }.count
             let notesHash = Self.stablePresentationNotesHash(markdown)
-            let deckName = url.lastPathComponent
+            let deckName = displayDeckName ?? url.lastPathComponent
             mutatePresentation(saveImmediately: true) { session in
                 session.notesMarkdown = markdown
                 session.activeCardIndex = 0
@@ -630,17 +638,21 @@ extension AppModel {
                 session.linkedDeckNotesHash = notesHash
                 session.linkedDeckSyncedAt = Date()
             }
+            if archiveToKnowledgeBank {
+                _ = registerFileInKnowledgeBank(from: url, preferredCategory: .presentation, autoLink: true)
+            }
             linkedPPTNotesPendingUpdate = nil
             lastSyncedPPTSlideNotes = PresentationNotesParser.speakerNotesBySlide(from: markdown)
             if let index = conversations.firstIndex(where: { $0.id == selectedID }),
                conversations[index].title == "새 대화" {
-                let filename = url.deletingPathExtension().lastPathComponent
+                let filename = (displayDeckName.map { URL(fileURLWithPath: $0) } ?? url)
+                    .deletingPathExtension().lastPathComponent
                 if !filename.isEmpty {
                     conversations[index].title = String(filename.prefix(30))
                     save()
                 }
             }
-            presetNotice = "PPTX 슬라이드 \(slides.count)장 불러옴 (발표자 노트 \(notesCount)장 포함) · 맞춤 체크리스트를 생성합니다."
+            presetNotice = "PPTX 슬라이드 \(slides.count)장 불러옴 (발표자 노트 \(notesCount)장 포함)\(archiveToKnowledgeBank ? " · 지식은행에 자동 보관됨" : " · 지식은행에서 재활용됨") · 맞춤 체크리스트를 생성합니다."
             Task { [weak self] in
                 await self?.recommendPresentationAids()
             }

@@ -65,6 +65,7 @@ struct Conversation: Codable, Identifiable {
     var presentation: PresentationSession? = nil
     var interview: InterviewSession? = nil
     var screenCaptures: [LearningScreenCapture]? = nil
+    var knowledgeDocumentIDs: [UUID]? = nil
     var allKeywords: [String] {
         KeywordPolicy.merged(current: keywords, history: keywordHistory ?? [])
     }

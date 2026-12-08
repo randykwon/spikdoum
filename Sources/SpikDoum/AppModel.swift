@@ -297,6 +297,8 @@ final class AppModel: ObservableObject {
     let appleSpeechAssets = AppleSpeechAssetManager()
     let pptSlideSync = PPTSlideSyncMonitor()
     let presentationDictionary = PresentationDictionaryStore()
+    let knowledgeBank = KnowledgeBankStore()
+    @Published var showingKnowledgeBank = false
     let liveSTT = LiveSTTDisplayStore()
     let presentationClock = PresentationClockStore()
     let presentationRenderCache = PresentationRenderCache()

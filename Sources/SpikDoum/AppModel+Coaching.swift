@@ -45,6 +45,7 @@ extension AppModel {
         let instructions = coachInstructions(strategy: activeStrategy, partnerLang: partnerLang, userLang: userLang, bilingual: useBilingual)
         let recentAdviceRaw = item.advice.suffix(3).map(\.text).joined(separator: "\n")
         let boundedGoal = AdvicePolicy.boundedHead(activeStrategy.effectiveGoal(customGoal: goal), maxTokens: 110)
+        let knowledgeRefRaw = activeKnowledgeContext(for: effectiveContext, maxCharacters: 1200)
         let budgets: [(contextTokens: Int, recentTokens: Int, maxOutputTokens: Int, includeHeader: Bool)] = [
             (900, 200, 420, true),
             (420, 80, 320, true),
@@ -66,10 +67,19 @@ extension AppModel {
                     }
                     let recentCap = min(budget.recentTokens, max(0, effectiveBudget / 3))
                     let promptRecent = recentCap > 0 ? AdvicePolicy.boundedTail(recentAdviceRaw, maxTokens: recentCap) : ""
-                    if promptRecent.isEmpty {
-                        return "Goal: \(boundedGoal)\n<transcript>\n\(promptContext)\n</transcript>"
+                    let knowledgeCap = min(260, max(0, effectiveBudget / 3))
+                    let promptKnowledge = (!knowledgeRefRaw.isEmpty && knowledgeCap > 40)
+                        ? AdvicePolicy.boundedHead(knowledgeRefRaw, maxTokens: knowledgeCap)
+                        : ""
+                    var parts = ["Goal: \(boundedGoal)"]
+                    if !promptKnowledge.isEmpty {
+                        parts.append("<reference_docs>\n\(promptKnowledge)\n</reference_docs>")
                     }
-                    return "Goal: \(boundedGoal)\nRecent advice: \(promptRecent)\n<transcript>\n\(promptContext)\n</transcript>"
+                    if !promptRecent.isEmpty {
+                        parts.append("Recent advice: \(promptRecent)")
+                    }
+                    parts.append("<transcript>\n\(promptContext)\n</transcript>")
+                    return parts.joined(separator: "\n")
                 }
                 let options = GenerationOptions(maximumResponseTokens: budget.maxOutputTokens)
                 do {
@@ -918,10 +928,20 @@ extension AppModel {
             let useBilingual = bilingualCoach && (sttSpec == nil || sttSpec?.code != targetLanguageSpec.code)
             let instructions = coachInstructions(strategy: strategy, partnerLang: partnerLang, userLang: userLang, bilingual: useBilingual)
             let effectiveGoal = strategy.effectiveGoal(customGoal: goal)
+            let knowledgeRef = activeKnowledgeContext(for: context, maxCharacters: 1800)
+            var inputParts: [String] = ["Goal: \(effectiveGoal.prefix(340))"]
+            if !knowledgeRef.isEmpty {
+                inputParts.append("Reference Documents (Knowledge Bank):\n\(knowledgeRef)")
+            }
+            let recentAdv = item.advice.suffix(5).map(\.text).joined(separator: "\n").suffix(1000)
+            if !recentAdv.isEmpty {
+                inputParts.append("Recent advice: \(recentAdv)")
+            }
+            inputParts.append("Transcript:\n\(context)")
             let result = try await generateNonAppleLLM(
                 for: .coach,
                 instructions: instructions,
-                input: "Goal: \(effectiveGoal.prefix(340))\nRecent advice: \(item.advice.suffix(5).map(\.text).joined(separator: "\n").suffix(1000))\nTranscript:\n\(context)",
+                input: inputParts.joined(separator: "\n\n"),
                 maxTokens: 550,
                 onDelta: { [weak self] text in
                     guard let self, self.responseToken == token else { return }

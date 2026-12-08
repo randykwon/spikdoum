@@ -318,6 +318,28 @@ struct PresentationWorkspaceView: View {
                                 Label("PPTX 파일 불러오기…", systemImage: "doc.richtext")
                             }
                             .disabled(model.current?.archivedAt != nil)
+                            let bankPPTXDocs = model.knowledgeBank.documents.filter(\.isPPTX)
+                            if !bankPPTXDocs.isEmpty {
+                                Menu {
+                                    ForEach(bankPPTXDocs.prefix(12)) { doc in
+                                        Button {
+                                            model.applyKnowledgeDocumentAsPresentationPPTX(doc)
+                                            editingNotes = false
+                                        } label: {
+                                            Text(doc.slideCount > 0 ? "\(doc.title) (\(doc.slideCount)장)" : doc.title)
+                                        }
+                                    }
+                                    Divider()
+                                    Button {
+                                        model.showingKnowledgeBank = true
+                                    } label: {
+                                        Label("지식은행 열기…", systemImage: "books.vertical")
+                                    }
+                                } label: {
+                                    Label("지식은행 PPTX 재활용 (\(bankPPTXDocs.count))", systemImage: "books.vertical.fill")
+                                }
+                                .disabled(model.current?.archivedAt != nil)
+                            }
                             Button {
                                 Task { await model.syncLinkedPPTNotes(force: true) }
                             } label: {

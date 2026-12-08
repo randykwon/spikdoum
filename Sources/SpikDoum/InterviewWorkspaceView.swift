@@ -297,13 +297,46 @@ struct InterviewWorkspaceView: View {
                         pinnedPreparedAnswerID = nil
                     }
                 } label: {
-                    Label("답변 파일 업로드 (.md / .txt)", systemImage: "doc.badge.plus")
+                    Label("답변 파일 업로드 (.md / .txt / .pdf / .docx)", systemImage: "doc.badge.plus")
                 }
 
                 Button {
                     showingPastePreparedSheet = true
                 } label: {
                     Label("답변 텍스트 직접 붙여넣기", systemImage: "doc.on.clipboard")
+                }
+
+                let bankAnswerDocs = model.knowledgeBank.documents.filter {
+                    !$0.isPPTX && ($0.category == .interviewAnswers || $0.preparedAnswerCount > 0)
+                }
+                if !bankAnswerDocs.isEmpty {
+                    Menu {
+                        ForEach(bankAnswerDocs.prefix(12)) { doc in
+                            Button {
+                                _ = model.applyKnowledgeDocumentAsInterviewAnswers(doc, replaceExisting: true)
+                                if !model.activeInterview.preparedAnswers.isEmpty {
+                                    toolkitTab = .prepared
+                                    pinnedPreparedAnswerID = nil
+                                }
+                            } label: {
+                                Text(doc.preparedAnswerCount > 0 ? "\(doc.title) (\(doc.preparedAnswerCount)개)" : doc.title)
+                            }
+                        }
+                        Divider()
+                        Button {
+                            model.showingKnowledgeBank = true
+                        } label: {
+                            Label("지식은행 전체 열기…", systemImage: "books.vertical")
+                        }
+                    } label: {
+                        Label("지식은행에서 재활용 (\(bankAnswerDocs.count))", systemImage: "books.vertical.fill")
+                    }
+                } else {
+                    Button {
+                        model.showingKnowledgeBank = true
+                    } label: {
+                        Label("지식은행에서 불러오기…", systemImage: "books.vertical")
+                    }
                 }
 
                 if !session.preparedAnswers.isEmpty {
@@ -2652,7 +2685,37 @@ struct InterviewWorkspaceView: View {
                 }
                 .controlSize(.mini)
                 .buttonStyle(.bordered)
-                .help(".txt 또는 .md 이력서 요약을 불러옵니다")
+                .help(".txt, .md, .pdf, .docx 이력서 요약을 불러오고 지식은행에 자동 보관합니다")
+
+                Menu {
+                    let bankResumes = model.knowledgeBank.documents.filter { !$0.isPPTX }
+                    if bankResumes.isEmpty {
+                        Button("지식은행 열기…") {
+                            model.showingKnowledgeBank = true
+                        }
+                    } else {
+                        ForEach(bankResumes.prefix(10)) { doc in
+                            Button {
+                                model.applyKnowledgeDocumentAsInterviewResume(doc)
+                            } label: {
+                                Text("\(doc.title) · \(doc.category.label)")
+                            }
+                        }
+                        Divider()
+                        Button {
+                            model.showingKnowledgeBank = true
+                        } label: {
+                            Label("지식은행 전체 열기…", systemImage: "books.vertical")
+                        }
+                    }
+                } label: {
+                    Label("지식은행", systemImage: "books.vertical")
+                        .font(.caption2.weight(.semibold))
+                }
+                .menuStyle(.borderedButton)
+                .controlSize(.mini)
+                .fixedSize()
+                .help("지식은행에 보관된 이력서·참고 파일을 바로 재활용합니다")
             }
 
             HStack(spacing: 6) {

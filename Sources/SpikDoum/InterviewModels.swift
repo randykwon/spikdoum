@@ -719,7 +719,8 @@ enum InterviewAssistantEngine {
         matchedPreparedAnswers: [InterviewPreparedAnswer] = [],
         lengthMode: InterviewAnswerLengthMode,
         recentTranscript: String,
-        targetLanguageName: String
+        targetLanguageName: String,
+        knowledgeContext: String? = nil
     ) -> (instructions: String, input: String) {
         let needEnglish = session.interviewType == .english
             || session.includeEnglishAnswer
@@ -764,6 +765,12 @@ enum InterviewAssistantEngine {
         if !matchedStories.isEmpty {
             let storiesText = matchedStories.prefix(2).map(\.promptSummary).joined(separator: "\n")
             inputParts.append("Relevant Candidate STAR Stories:\n\(storiesText)")
+        }
+        if let knowledgeContext {
+            let trimmedKnowledge = knowledgeContext.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedKnowledge.isEmpty {
+                inputParts.append("Attached Knowledge Bank Reference Material:\n\(String(trimmedKnowledge.prefix(1500)))")
+            }
         }
         let trimmedContext = recentTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedContext.isEmpty {

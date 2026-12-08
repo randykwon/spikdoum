@@ -81,24 +81,31 @@ extension AppModel {
 
     func importInterviewResumeFromFile() {
         let panel = NSOpenPanel()
-        panel.title = "이력서 · 경력 요약 텍스트 파일 불러오기 (.txt, .md)"
+        panel.title = "이력서 · 경력 요약 파일 불러오기 (.txt, .md, .pdf, .docx)"
         panel.prompt = "불러오기"
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
-        panel.allowedContentTypes = [.plainText, .utf8PlainText]
+        var types: [UTType] = [.plainText, .utf8PlainText, .pdf]
+        for ext in ["md", "docx"] {
+            if let ut = UTType(filenameExtension: ext), !types.contains(ut) {
+                types.append(ut)
+            }
+        }
+        panel.allowedContentTypes = types
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            let text = try String(contentsOf: url, encoding: .utf8)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let extracted = try KnowledgeBankExtractor.extract(from: url)
+            let text = extracted.extractedText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else {
-                interviewError = "선택한 파일에 내용이 없습니다."
+                interviewError = "선택한 파일에 텍스트 내용이 없습니다."
                 return
             }
             mutateInterview(saveImmediately: true) { session in
                 session.resumeSummary = String(text.prefix(4000))
             }
+            _ = registerFileInKnowledgeBank(from: url, preferredCategory: .resume, autoLink: true)
             interviewError = nil
-            presetNotice = "‘\(url.lastPathComponent)’에서 이력·경력 요약을 불러왔습니다."
+            presetNotice = "‘\(url.lastPathComponent)’에서 이력·경력 요약을 불러오고 지식은행에 자동 보관했습니다."
         } catch {
             interviewError = "파일을 읽지 못했습니다: \(error.localizedDescription)"
         }
@@ -108,23 +115,29 @@ extension AppModel {
 
     func importInterviewPreparedAnswersFromFile(replaceExisting: Bool = true) {
         let panel = NSOpenPanel()
-        panel.title = "내 면접 답변 가이드 불러오기 (.md, .txt)"
+        panel.title = "내 면접 답변 가이드 불러오기 (.md, .txt, .pdf, .docx)"
         panel.prompt = "불러오기"
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
-        var types: [UTType] = [.plainText, .utf8PlainText]
-        if let mdType = UTType(filenameExtension: "md") {
-            types.insert(mdType, at: 0)
+        var types: [UTType] = [.plainText, .utf8PlainText, .pdf]
+        for ext in ["md", "docx"] {
+            if let ut = UTType(filenameExtension: ext), !types.contains(ut) {
+                types.insert(ut, at: 0)
+            }
         }
         panel.allowedContentTypes = types
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            let text = try String(contentsOf: url, encoding: .utf8)
-            _ = importInterviewPreparedAnswers(
-                fromMarkdown: text,
+            let extracted = try KnowledgeBankExtractor.extract(from: url)
+            let count = importInterviewPreparedAnswers(
+                fromMarkdown: extracted.extractedText,
                 sourceName: url.lastPathComponent,
-                replaceExisting: replaceExisting
+                replaceExisting: replaceExisting,
+                archiveToKnowledgeBank: false
             )
+            if count > 0 {
+                _ = registerFileInKnowledgeBank(from: url, preferredCategory: .interviewAnswers, autoLink: true)
+            }
         } catch {
             interviewError = "답변 파일을 읽지 못했습니다: \(error.localizedDescription)"
         }
@@ -134,7 +147,8 @@ extension AppModel {
     func importInterviewPreparedAnswers(
         fromMarkdown rawText: String,
         sourceName: String? = nil,
-        replaceExisting: Bool = true
+        replaceExisting: Bool = true,
+        archiveToKnowledgeBank: Bool = true
     ) -> Int {
         guard current?.archivedAt == nil else { return 0 }
         ensureInterviewSession()
@@ -172,6 +186,16 @@ extension AppModel {
             if parsed.answers.contains(where: { !$0.englishAnswer.isEmpty }) {
                 session.includeEnglishAnswer = true
             }
+        }
+
+        if archiveToKnowledgeBank {
+            _ = registerTextInKnowledgeBank(
+                title: resolvedTitle ?? "면접 준비 답변 가이드",
+                text: rawText,
+                fileExtension: "md",
+                preferredCategory: .interviewAnswers,
+                autoLink: true
+            )
         }
 
         interviewError = nil
@@ -1011,6 +1035,10 @@ extension AppModel {
         }
 
         let recentTranscript = conversations[convoIndex].transcript
+        let knowledgeContext = activeKnowledgeContext(
+            for: [item.question, item.translatedQuestion ?? ""].joined(separator: " "),
+            maxCharacters: 1400
+        )
 
         let prompt = InterviewAssistantEngine.buildPrompt(
             question: item.question,
@@ -1021,7 +1049,8 @@ extension AppModel {
             matchedPreparedAnswers: topPrepared,
             lengthMode: mode,
             recentTranscript: recentTranscript,
-            targetLanguageName: targetLanguageName
+            targetLanguageName: targetLanguageName,
+            knowledgeContext: knowledgeContext
         )
 
         let matchedTitles: [String] = topPrepared.map { prep in
