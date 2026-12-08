@@ -37,6 +37,7 @@ struct SpikDoumApp: App {
                     .disabled(model.current == nil || model.current?.archivedAt != nil)
                 Toggle(model.t("menu.hideFromScreenShare"), isOn: $model.hideFromScreenShare).keyboardShortcut("h", modifiers: [.command, .shift])
                 Button("지식은행 열기…") { model.showingKnowledgeBank = true }.keyboardShortcut("k", modifiers: [.command, .shift])
+                Button("스토리 뱅크 모아보기…") { model.showingStoryBank = true }.keyboardShortcut("b", modifiers: [.command, .shift])
                 Divider()
                 Menu(model.t("menu.perspectives")) {
                     Button(model.t("perspective.standard")) { model.switchPerspective(.standard) }.keyboardShortcut("1", modifiers: [.command])
@@ -1258,6 +1259,9 @@ struct ContentView: View {
                 .sheet(isPresented: $showingSettings) { EngineSettingsView(model: model) }
                 .sheet(isPresented: $model.showingKnowledgeBank) {
                     KnowledgeBankView(model: model, bank: model.knowledgeBank)
+                }
+                .sheet(isPresented: $model.showingStoryBank) {
+                    StoryBankView(model: model, store: model.storyBank)
                 }
                 .translationTask(model.translationConfiguration) { session in
                     await model.prepareTranslation(using: session)

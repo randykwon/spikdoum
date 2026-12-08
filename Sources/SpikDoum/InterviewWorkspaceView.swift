@@ -382,6 +382,10 @@ struct InterviewWorkspaceView: View {
             .disabled(model.current?.archivedAt != nil)
             .help("미리 정리한 면접 답변 가이드(.md/.txt)를 업로드하거나 붙여넣어 실시간 매칭 및 AI 답변 근거로 활용합니다")
 
+            StoryBankHeaderButton(store: model.storyBank) {
+                model.showingStoryBank = true
+            }
+
             if !session.companyName.isEmpty || !session.targetRole.isEmpty {
                 Button {
                     toolkitTab = .profile
@@ -2594,6 +2598,19 @@ struct InterviewWorkspaceView: View {
                     .font(.caption.bold())
                     .foregroundStyle(.secondary)
                 Spacer()
+                Button {
+                    model.showingStoryBank = true
+                } label: {
+                    Label("모아보기", systemImage: "rectangle.stack.fill")
+                        .font(.caption2.bold())
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2)
+                        .background(Color.orange.opacity(0.13), in: Capsule())
+                        .foregroundStyle(.orange)
+                }
+                .buttonStyle(.plain)
+                .help("스토리 뱅크 전체 모아보기 창을 열어 모든 STAR 스토리를 관리·재활용합니다")
+
                 Button {
                     addingNewStory = true
                 } label: {
