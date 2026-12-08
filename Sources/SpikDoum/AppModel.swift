@@ -299,6 +299,8 @@ final class AppModel: ObservableObject {
     let presentationDictionary = PresentationDictionaryStore()
     let knowledgeBank = KnowledgeBankStore()
     @Published var showingKnowledgeBank = false
+    let storyBank = StoryBankStore()
+    @Published var showingStoryBank = false
     let liveSTT = LiveSTTDisplayStore()
     let presentationClock = PresentationClockStore()
     let presentationRenderCache = PresentationRenderCache()
@@ -1212,6 +1214,7 @@ final class AppModel: ObservableObject {
         store = ConversationStore(file: folder.appendingPathComponent("conversations.json"))
         do {
             conversations = try store.load()
+            _ = storyBank.collectFromConversations(conversations)
         } catch {
             do {
                 if let backup = try store.backupCorruptedFile() {

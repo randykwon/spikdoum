@@ -32,6 +32,7 @@ extension AppModel {
         mutateInterview(saveImmediately: true) { session in
             session.storyCards.insert(card, at: 0)
         }
+        storyBank.syncFromInterviewCard(card, conversationTitle: current?.title)
     }
 
     func updateInterviewStoryCard(_ card: InterviewStoryCard) {
@@ -39,6 +40,7 @@ extension AppModel {
             guard let idx = session.storyCards.firstIndex(where: { $0.id == card.id }) else { return }
             session.storyCards[idx] = card
         }
+        storyBank.syncFromInterviewCard(card, conversationTitle: current?.title)
     }
 
     func deleteInterviewStoryCard(_ id: UUID) {
