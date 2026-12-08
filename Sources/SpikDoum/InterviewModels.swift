@@ -2330,10 +2330,15 @@ enum InterviewSpeakerFeedBuilder {
         includeSystemAudio: Bool,
         systemAudioOnly: Bool,
         session: InterviewSession,
+        translationPreview: TranslationEntry? = nil,
         limit: Int = 24
     ) -> [InterviewSpeakerEntry] {
         guard let convo = conversation else { return [] }
-        let translations = convo.translations ?? []
+        var translations = convo.translations ?? []
+        if let preview = translationPreview,
+           !preview.translated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            translations.append(preview)
+        }
 
         // Single-mic diarized interview (`turns` populated by SpeakerWorker or Deepgram)
         if !includeSystemAudio && !systemAudioOnly,
@@ -2348,7 +2353,7 @@ enum InterviewSpeakerFeedBuilder {
                     systemAudioOnly: false,
                     session: session
                 )
-                let matchedTr = matchTranslation(for: clean, in: translations)
+                let matchedTr = matchTranslation(for: clean, sourceTag: nil, in: translations)
                 return InterviewSpeakerEntry(
                     id: "turn-\(turn.id)",
                     speakerKey: resolved.key,
@@ -2362,20 +2367,11 @@ enum InterviewSpeakerFeedBuilder {
             }
         }
 
-        // Dual-audio remote interview or standard spans
-        // Split any multi-line block that contains embedded `[Mac 재생음]` / `[마이크]` speaker changes
-        // (caused by RecentActivity's 8s/220-char span coalescing) and inherit the last seen speaker tag on continuation lines.
-        let blocks: [ConversationBlock] = {
-            if let spans = convo.transcriptSpans, spans.count > 40 {
-                var tail = convo
-                tail.transcriptSpans = Array(spans.suffix(40))
-                if translations.count > 36 {
-                    tail.translations = Array(translations.suffix(36))
-                }
-                return Array(ConversationBlocks.make(tail).suffix(limit))
-            }
-            return Array(ConversationBlocks.make(convo).suffix(limit))
-        }()
+        // Dual-audio remote interview or standard spans.
+        // IMPORTANT: Never slice `convo.translations` with `.suffix(...)` before calling `ConversationBlocks.make`,
+        // because `TranslationPolicy.retained` walks continuously from offset 0 (`entry.sourceStart == 0`) —
+        // slicing off earlier translations would invalidate every remaining translation!
+        let blocks = Array(ConversationBlocks.make(convo).suffix(limit))
 
         var chronologicalEntries: [InterviewSpeakerEntry] = []
         var runningSourceTag: String? = nil
@@ -2406,7 +2402,7 @@ enum InterviewSpeakerFeedBuilder {
                         systemAudioOnly: systemAudioOnly,
                         session: session
                     )
-                    let tr = matchTranslation(for: clean, in: translations)
+                    let tr = matchTranslation(for: clean, sourceTag: effectiveTag, in: translations)
                     chronologicalEntries.append(InterviewSpeakerEntry(
                         id: "block-\(block.id)-L\(lineIdx)",
                         speakerKey: resolved.key,
@@ -2435,7 +2431,9 @@ enum InterviewSpeakerFeedBuilder {
                     session: session
                 )
                 let blockTr = block.translation?.translated.trimmingCharacters(in: .whitespacesAndNewlines)
-                let finalTr = (blockTr?.isEmpty == false) ? blockTr : matchTranslation(for: clean, in: translations)
+                let finalTr = (blockTr?.isEmpty == false)
+                    ? blockTr
+                    : matchTranslation(for: clean, sourceTag: effectiveTag, in: translations)
 
                 chronologicalEntries.append(InterviewSpeakerEntry(
                     id: "block-\(block.id)",
@@ -2502,13 +2500,29 @@ enum InterviewSpeakerFeedBuilder {
         }
     }
 
-    static func matchTranslation(for rawText: String, in translations: [TranslationEntry]) -> String? {
+    static func matchTranslation(
+        for rawText: String,
+        sourceTag: String? = nil,
+        in translations: [TranslationEntry]
+    ) -> String? {
         guard !translations.isEmpty else { return nil }
         let cleanNorm = normalizeForMatch(rawText)
-        guard cleanNorm.count >= 3 else { return nil }
+        guard cleanNorm.count >= 2 else { return nil }
+
+        // Prefer translations whose source tag matches the speaker tag so [Mac 재생음] and [마이크] never cross-match.
+        let orderedCandidates: [TranslationEntry]
+        if let sourceTag {
+            let sameSource = translations.filter {
+                let tag = TranslationPolicy.sourceTag(of: $0.source)
+                return tag == nil || tag == sourceTag
+            }
+            orderedCandidates = sameSource.isEmpty ? translations : sameSource
+        } else {
+            orderedCandidates = translations
+        }
 
         // 1. Direct exact / substring match (prefer newest)
-        for entry in translations.reversed() {
+        for entry in orderedCandidates.reversed() {
             let src = TranslationPolicy.displayText(strippingSourceTag: entry.source)
             let srcNorm = normalizeForMatch(src)
             let tr = entry.translated.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2520,11 +2534,11 @@ enum InterviewSpeakerFeedBuilder {
 
         // 2. Multi-sentence turn spanning several translated chunks: join matching chunks in order
         var matchedChunks: [String] = []
-        for entry in translations {
+        for entry in orderedCandidates {
             let src = TranslationPolicy.displayText(strippingSourceTag: entry.source)
             let srcNorm = normalizeForMatch(src)
             let tr = entry.translated.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard srcNorm.count >= 4, !tr.isEmpty else { continue }
+            guard srcNorm.count >= 3, !tr.isEmpty else { continue }
             if cleanNorm.contains(srcNorm) {
                 if matchedChunks.last != tr {
                     matchedChunks.append(tr)
@@ -2541,7 +2555,7 @@ enum InterviewSpeakerFeedBuilder {
         guard rawTokens.count >= 2 else { return nil }
         var bestTranslation: String? = nil
         var bestScore: Double = 0
-        for entry in translations.reversed() {
+        for entry in orderedCandidates.reversed() {
             let src = TranslationPolicy.displayText(strippingSourceTag: entry.source)
             let srcNorm = normalizeForMatch(src)
             let tr = entry.translated.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2608,6 +2622,8 @@ final class InterviewRenderCache {
         let lastSpanLength: Int
         let translationsCount: Int
         let lastTranslationLength: Int
+        let previewSourceHash: Int
+        let previewTranslatedHash: Int
         let turnsCount: Int
         let lastTurnLength: Int
         let includeSystemAudio: Bool
@@ -2708,7 +2724,8 @@ final class InterviewRenderCache {
         conversation: Conversation?,
         includeSystemAudio: Bool,
         systemAudioOnly: Bool,
-        session: InterviewSession
+        session: InterviewSession,
+        translationPreview: TranslationEntry? = nil
     ) -> FeedSnapshot {
         let spans = conversation?.transcriptSpans ?? []
         let translations = conversation?.translations ?? []
@@ -2720,6 +2737,8 @@ final class InterviewRenderCache {
             lastSpanLength: spans.last?.text.count ?? 0,
             translationsCount: translations.count,
             lastTranslationLength: translations.last?.translated.count ?? 0,
+            previewSourceHash: translationPreview?.source.hashValue ?? 0,
+            previewTranslatedHash: translationPreview?.translated.hashValue ?? 0,
             turnsCount: turns.count,
             lastTurnLength: turns.last?.text.count ?? 0,
             includeSystemAudio: includeSystemAudio,
@@ -2736,6 +2755,7 @@ final class InterviewRenderCache {
             includeSystemAudio: includeSystemAudio,
             systemAudioOnly: systemAudioOnly,
             session: session,
+            translationPreview: translationPreview,
             limit: 24
         )
         let groups = InterviewSpeakerFeedBuilder.groupBySpeaker(entries)
