@@ -920,3 +920,99 @@ import Foundation
     #expect(InterviewTranslationDisplayMode.translationOnly.next == .originalOnly)
     #expect(InterviewTranslationDisplayMode.originalOnly.next == .both)
 }
+
+@Test func speakerSplitTranslationRetainsTwoWayMicTurnsLongHistoriesAndPreview() {
+    // 1. Two-way bilingual mic reverse-translation (Korean mic -> English) must NOT be dropped
+    //    by `TranslationPolicy.plan(..., targetLanguage: "ko-KR")` — otherwise translation stalls forever!
+    let turn1 = "[Mac 재생음] Why do you want to join our team?\n"
+    let turn2 = "[마이크] 안전하고 신뢰할 수 있는 시스템을 만들고 싶습니다.\n"
+    let turn3 = "[Mac 재생음] Tell me about a challenging scaling problem."
+    let fullTranscript = turn1 + turn2 + turn3
+
+    let e1 = TranslationEntry(
+        source: turn1,
+        translated: "우리 팀에 합류하고 싶은 이유가 무엇인가요?",
+        sourceLanguageCode: "en-US",
+        targetLanguage: "ko-KR",
+        sourceStart: 0,
+        sourceEnd: turn1.count
+    )
+    let e2 = TranslationEntry(
+        source: turn2,
+        translated: "I want to build safe and reliable systems.",
+        sourceLanguageCode: "ko-KR",
+        targetLanguage: "en-US",
+        sourceStart: turn1.count,
+        sourceEnd: turn1.count + turn2.count
+    )
+
+    let nextWork = TranslationPolicy.plan(
+        transcript: fullTranscript,
+        entries: [e1, e2],
+        flush: false,
+        targetLanguage: "ko-KR",
+        minSentences: 1,
+        maxSentences: 1
+    )
+    #expect(nextWork.retained.count == 2)
+    #expect(nextWork.source == turn3)
+    #expect(nextWork.start == turn1.count + turn2.count)
+
+    // 2. Long conversations (>45 spans & >45 translations) must NOT lose translations in InterviewSpeakerFeedBuilder
+    var convo = Conversation(title: "긴 영어 면접")
+    var transcript = ""
+    var spans: [TranscriptSpan] = []
+    var translations: [TranslationEntry] = []
+    let now = Date()
+    for i in 0..<48 {
+        let isInterviewer = i % 2 == 0
+        let prefix = isInterviewer ? "[Mac 재생음] " : "[마이크] "
+        let body = isInterviewer ? "Interviewer question number \(i)." : "Candidate answer number \(i)."
+        let chunk = (i == 0 ? "" : "\n") + prefix + body
+        let start = transcript.count
+        transcript += chunk
+        let end = transcript.count
+        spans.append(TranscriptSpan(date: now.addingTimeInterval(Double(i)), start: start, text: chunk))
+        translations.append(TranslationEntry(
+            source: chunk,
+            translated: isInterviewer ? "면접관 질문 \(i)번 번역" : "내 답변 \(i)번 번역",
+            sourceLanguageCode: "en-US",
+            targetLanguage: "ko-KR",
+            sourceStart: start,
+            sourceEnd: end
+        ))
+    }
+    convo.transcript = transcript
+    convo.transcriptSpans = spans
+    convo.translations = translations
+
+    let built = InterviewSpeakerFeedBuilder.buildEntries(
+        from: convo,
+        includeSystemAudio: true,
+        systemAudioOnly: false,
+        session: InterviewSession(),
+        limit: 20
+    )
+    #expect(built.count == 20)
+    #expect(built.allSatisfy { ($0.translated ?? "").isEmpty == false })
+    #expect(built.first?.translated == "내 답변 47번 번역")
+
+    // 3. Pending translationPreview is surfaced immediately on matching speaker entries
+    var previewConvo = Conversation(title: "프리뷰 테스트")
+    let line = "[Mac 재생음] How do you handle incident postmortems?"
+    previewConvo.transcript = line
+    previewConvo.transcriptSpans = [TranscriptSpan(date: now, start: 0, text: line)]
+    let preview = TranslationEntry(
+        source: line,
+        translated: "장애 사후 분석은 어떻게 진행하시나요?",
+        targetLanguage: "ko-KR"
+    )
+    let previewEntries = InterviewSpeakerFeedBuilder.buildEntries(
+        from: previewConvo,
+        includeSystemAudio: true,
+        systemAudioOnly: false,
+        session: InterviewSession(),
+        translationPreview: preview
+    )
+    #expect(previewEntries.first?.translated == "장애 사후 분석은 어떻게 진행하시나요?")
+}

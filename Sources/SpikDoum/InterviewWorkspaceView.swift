@@ -23,6 +23,8 @@ struct InterviewWorkspaceView: View {
     @AppStorage("interviewFeedViewModeV1") private var feedViewModeRaw: String = InterviewFeedViewMode.bySpeaker.rawValue
     @AppStorage("interviewFeedTranslationModeV1") private var feedTranslationModeRaw: String = InterviewTranslationDisplayMode.both.rawValue
     @AppStorage("interviewLiveInterviewerOnlyV1") private var liveInterviewerOnly: Bool = false
+    @AppStorage("interviewShowLiveFeedPanelV1") private var showLiveFeedPanel: Bool = true
+    @AppStorage("interviewShowLiveSubtitleBoardV1") private var showLiveSubtitleBoard: Bool = true
     @State private var collapsedSpeakerKeys: Set<String> = []
     @State private var pinnedPreparedAnswerID: UUID? = nil
     @State private var isReadingFrozen: Bool = false
@@ -397,6 +399,26 @@ struct InterviewWorkspaceView: View {
 
             Spacer(minLength: 4)
 
+            // Toggle visibility of the left STT / Speaker-Split Feed panel
+            Button {
+                showLiveFeedPanel.toggle()
+            } label: {
+                Label(
+                    showLiveFeedPanel ? "STT 패널 숨기기" : "STT 패널 보기",
+                    systemImage: showLiveFeedPanel ? "sidebar.leading" : "eye"
+                )
+                .font(.caption2.weight(.semibold))
+                .padding(.horizontal, 7).padding(.vertical, 3.5)
+                .background(
+                    showLiveFeedPanel ? Color.secondary.opacity(0.11) : Color.teal,
+                    in: Capsule()
+                )
+                .foregroundStyle(showLiveFeedPanel ? Color.secondary : Color.white)
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .help(showLiveFeedPanel ? "좌측 STT · 화자별 번역 패널을 숨겨 답변 영역을 넓힙니다" : "숨겨둔 좌측 STT · 화자별 번역 패널을 다시 표시합니다")
+
             // Screen-Share Privacy Shield
             Button {
                 model.hideFromScreenShare.toggle()
@@ -458,7 +480,9 @@ struct InterviewWorkspaceView: View {
     // MARK: - 3-Column Movable Dock Workspace
 
     private var interviewDockWorkspace: some View {
-        let visibleSet = Set(InterviewPanelKind.allCases)
+        let visibleSet: Set<InterviewPanelKind> = showLiveFeedPanel
+            ? Set(InterviewPanelKind.allCases)
+            : [.answerCoach, .toolkit]
         let columns = model.panelLayout.interviewDock.visibleColumns(including: visibleSet)
         let structureID = columns.map { $0.map(\.rawValue).joined(separator: "+") }.joined(separator: "|")
 
@@ -531,9 +555,15 @@ struct InterviewWorkspaceView: View {
                     isStacked: isStacked,
                     canToggleStack: dock.canToggleStack(panel, visible: visibleSet),
                     onToggleStack: { model.panelLayout.interviewDock.toggleStackOrSplit(panel, visible: visibleSet) },
-                    extraActionIcon: (panel == .answerCoach && isCustomLayout) ? "arrow.counterclockwise" : nil,
-                    extraActionHelp: (panel == .answerCoach && isCustomLayout) ? "인터뷰 패널 배치 초기화" : nil,
-                    onExtraAction: (panel == .answerCoach && isCustomLayout) ? { model.panelLayout.resetInterviewDock() } : nil
+                    extraActionIcon: panel == .liveFeed
+                        ? "eye.slash"
+                        : ((panel == .answerCoach && isCustomLayout) ? "arrow.counterclockwise" : nil),
+                    extraActionHelp: panel == .liveFeed
+                        ? "STT 대화 패널 숨기기"
+                        : ((panel == .answerCoach && isCustomLayout) ? "인터뷰 패널 배치 초기화" : nil),
+                    onExtraAction: panel == .liveFeed
+                        ? { showLiveFeedPanel = false }
+                        : ((panel == .answerCoach && isCustomLayout) ? { model.panelLayout.resetInterviewDock() } : nil)
                 )
 
                 interviewPanelFontStepper(for: panel)
@@ -626,7 +656,8 @@ struct InterviewWorkspaceView: View {
             conversation: model.displayConversation,
             includeSystemAudio: model.includeSystemAudio,
             systemAudioOnly: model.systemAudioOnly,
-            session: session
+            session: session,
+            translationPreview: model.translationPreview
         )
         let activeFeedSnapshot = (isReadingFrozen ? frozenFeedSnapshot : nil) ?? liveFeedSnapshot
         let pendingNewEntriesCount = isReadingFrozen
@@ -654,31 +685,90 @@ struct InterviewWorkspaceView: View {
         return VStack(alignment: .leading, spacing: 8) {
             interviewSpeakerRoleStrip(detectedSpeakerIDs: detectedSpeakerIDs)
 
-            InterviewLiveSubtitleBoard(
-                liveSTT: model.liveSTT,
-                feedFont: feedFont,
-                fixedHeight: subtitleBoardHeight,
-                isListening: model.listening,
-                dualAudioMode: dualAudioMode,
-                interviewerOnly: liveInterviewerOnly,
-                onToggleInterviewerOnly: { liveInterviewerOnly.toggle() },
-                isFrozen: isReadingFrozen,
-                frozenUtterances: frozenRecentUtterances,
-                frozenInterimText: frozenInterimText,
-                frozenInterimSourceTag: frozenInterimSourceTag,
-                pendingNewEntriesCount: pendingNewEntriesCount,
-                onToggleFreeze: { toggleInterviewReadingFreeze(liveSnapshot: liveFeedSnapshot) },
-                fallbackEntries: subtitleFallbackEntries,
-                recentTranslations: recentTranslations,
-                streamingSource: isReadingFrozen ? frozenStreamingSource : model.translationSource,
-                streamingTranslation: isReadingFrozen ? frozenStreamingTranslation : model.liveTranslation,
-                translationPreview: isReadingFrozen ? nil : model.translationPreview,
-                isTranslating: !isReadingFrozen && model.translating,
-                translationMode: feedTranslationMode
-            )
+            if showLiveSubtitleBoard {
+                InterviewLiveSubtitleBoard(
+                    liveSTT: model.liveSTT,
+                    feedFont: feedFont,
+                    fixedHeight: subtitleBoardHeight,
+                    isListening: model.listening,
+                    dualAudioMode: dualAudioMode,
+                    interviewerOnly: liveInterviewerOnly,
+                    onToggleInterviewerOnly: { liveInterviewerOnly.toggle() },
+                    isFrozen: isReadingFrozen,
+                    frozenUtterances: frozenRecentUtterances,
+                    frozenInterimText: frozenInterimText,
+                    frozenInterimSourceTag: frozenInterimSourceTag,
+                    pendingNewEntriesCount: pendingNewEntriesCount,
+                    onToggleFreeze: { toggleInterviewReadingFreeze(liveSnapshot: liveFeedSnapshot) },
+                    onHideBoard: { showLiveSubtitleBoard = false },
+                    fallbackEntries: subtitleFallbackEntries,
+                    recentTranslations: recentTranslations,
+                    streamingSource: isReadingFrozen ? frozenStreamingSource : model.translationSource,
+                    streamingTranslation: isReadingFrozen ? frozenStreamingTranslation : model.liveTranslation,
+                    translationPreview: isReadingFrozen ? nil : model.translationPreview,
+                    isTranslating: !isReadingFrozen && model.translating,
+                    translationMode: feedTranslationMode
+                )
+            } else {
+                HStack(spacing: 6) {
+                    Image(systemName: "captions.bubble")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Text("실시간 STT 자막창 숨김됨")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button {
+                        showLiveSubtitleBoard = true
+                    } label: {
+                        Label("자막창 보기", systemImage: "eye")
+                            .font(.system(size: 10, weight: .bold))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(Color.teal.opacity(0.14), in: Capsule())
+                            .foregroundStyle(.teal)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
+            }
 
             // Speaker-split & translation display controls directly under live subtitle board
             interviewFeedModeBar(totalCount: allEntries.count)
+
+            if let trError = model.translationError, !trError.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.orange)
+                    Text(trError)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.orange)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    if model.settings.translation == .apple {
+                        Button("언어 준비") {
+                            model.prepareTranslationLanguages()
+                        }
+                        .font(.system(size: 9.5, weight: .bold))
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+                    Button("재시도") {
+                        model.translateLatest(automatic: false)
+                    }
+                    .font(.system(size: 9.5, weight: .bold))
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.orange.opacity(0.28), lineWidth: 0.7))
+            }
 
             if isReadingFrozen {
                 HStack(spacing: 6) {
@@ -1201,7 +1291,43 @@ struct InterviewWorkspaceView: View {
             .prefix(2)
             .map { $0 }
 
+        let topKeywords: [String] = {
+            if let spotlightAnswer, !spotlightAnswer.keywords.isEmpty {
+                return spotlightAnswer.keywords
+            }
+            return Array((model.displayConversation?.allKeywords ?? []).prefix(8))
+        }()
+        let topKeywordsIsFromPrepared = (spotlightAnswer?.keywords.isEmpty == false)
+
         return VStack(alignment: .leading, spacing: 8) {
+            // Pinned top keywords bar (very top of the center panel!)
+            if !topKeywords.isEmpty {
+                HStack(spacing: 6) {
+                    Label(topKeywordsIsFromPrepared ? "핵심 키워드" : "대화 키워드", systemImage: "tag.fill")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(.teal)
+                        .fixedSize()
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 5) {
+                            ForEach(topKeywords, id: \.self) { kw in
+                                Text(kw)
+                                    .font(.system(size: max(11, coachFont - 3), weight: .semibold))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Color.teal.opacity(0.14), in: Capsule())
+                                    .foregroundStyle(.teal)
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.teal.opacity(0.06), in: RoundedRectangle(cornerRadius: 8.5))
+                .overlay(RoundedRectangle(cornerRadius: 8.5).strokeBorder(Color.teal.opacity(0.24), lineWidth: 0.8))
+            }
+
             // Manual question / mock practice input bar
             HStack(spacing: 6) {
                 TextField("면접 질문을 직접 입력하거나 붙여넣어 STAR 답변 받기…", text: $manualQuestionText)
@@ -1582,24 +1708,6 @@ struct InterviewWorkspaceView: View {
                 .padding(10)
                 .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 9))
                 .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.teal.opacity(0.24), lineWidth: 0.9))
-            }
-
-            // Keywords
-            if !answer.keywords.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 5) {
-                        Text("키워드")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(.secondary)
-                        ForEach(answer.keywords, id: \.self) { kw in
-                            Text(kw)
-                                .font(.system(size: max(10.5, coachFont - 3.5), weight: .semibold))
-                                .padding(.horizontal, 7).padding(.vertical, 2.5)
-                                .background(Color.teal.opacity(0.12), in: Capsule())
-                                .foregroundStyle(.teal)
-                        }
-                    }
-                }
             }
 
             // Korean Notes & Follow-Up / Backup (collapsible when English script is present)
@@ -3330,6 +3438,7 @@ private struct InterviewLiveSubtitleBoard: View {
     let frozenInterimSourceTag: String?
     let pendingNewEntriesCount: Int
     let onToggleFreeze: () -> Void
+    let onHideBoard: () -> Void
     let fallbackEntries: [InterviewSpeakerEntry]
     let recentTranslations: [TranslationEntry]
     let streamingSource: String
@@ -3482,6 +3591,17 @@ private struct InterviewLiveSubtitleBoard: View {
                 }
                 .buttonStyle(.plain)
                 .help("클릭하면 인식·번역은 백그라운드에서 계속되면서 화면 문장이 넘어가지 않도록 고정합니다")
+
+                Button(action: onHideBoard) {
+                    Image(systemName: "eye.slash")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 3)
+                        .background(Color.secondary.opacity(0.10), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("실시간 STT 자막창 숨기기 (아래 화자별 번역 목록만 넓게 보기)")
             }
 
             // Rolling multi-sentence + translation viewport
@@ -3504,6 +3624,7 @@ private struct InterviewLiveSubtitleBoard: View {
                                 let isLatestFinal = (idx == lines.count - 1) && !showInterim
                                 let matchedTr = InterviewSpeakerFeedBuilder.matchTranslation(
                                     for: line.text,
+                                    sourceTag: line.sourceTag,
                                     in: effectiveTranslations
                                 ) ?? line.fallbackTranslation
                                 let isLineStreaming = matchedTr == nil
