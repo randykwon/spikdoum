@@ -58,7 +58,7 @@ extension AppModel {
         if let index = conversations.firstIndex(where: { $0.id == item.id }),
            conversations[index].translations?.count != work.retained.count {
             conversations[index].translations = work.retained
-            save()
+            scheduleSave()
         }
         if work.waitingForSentences {
             if translationBatchStartedAt == nil { translationBatchStartedAt = Date() }
@@ -244,7 +244,7 @@ extension AppModel {
                 UserDefaults.standard.set("completed", forKey: "translationDiagnostic")
                 self.liveTranslation = ""
                 self.translationSource = ""
-                self.save()
+                self.scheduleSave()
             } catch {
                 guard self.translationToken == token else { return }
                 let errStatus = "번역 오류 · 언어 모델과 연결 설정을 확인하세요"

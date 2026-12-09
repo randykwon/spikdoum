@@ -119,12 +119,20 @@ final class CloudSpeechCapture {
     func start(key: String, inputDeviceUID: String, language: String, onUpdate: @escaping (String, String, [SpeakerTurn]) -> Void, onError: @escaping (String) -> Void, onAudioBuffer: ((AVAudioPCMBuffer) -> Void)? = nil) async throws {
         guard !key.isEmpty else { throw CloudFailure(message: "엔진 설정에서 Deepgram API 키를 저장해주세요.") }
         try await AudioPermissions.microphone()
-        let configured = try AudioInputDevices.configuredEngine(uid: inputDeviceUID)
+        let configured: (engine: AVAudioEngine, format: AVAudioFormat, deviceID: AudioDeviceID)
+        let explicitDeviceSelected: Bool
+        do {
+            configured = try AudioInputDevices.configuredEngine(uid: inputDeviceUID)
+            explicitDeviceSelected = !inputDeviceUID.isEmpty
+        } catch {
+            guard !inputDeviceUID.isEmpty else { throw error }
+            configured = try AudioInputDevices.configuredEngine(uid: "")
+            explicitDeviceSelected = false
+        }
         let engine = configured.engine
         let input = engine.inputNode
         let format = configured.format
         let expectedDeviceID = configured.deviceID
-        let explicitDeviceSelected = !inputDeviceUID.isEmpty
         let socket = URLSession.shared.webSocketTask(with: Self.request(key: key, sampleRate: Int(format.sampleRate), language: language))
         self.socket = socket
         socket.resume()
@@ -183,13 +191,18 @@ final class CloudSpeechCapture {
             }
         }
         let muteFlag = muteFlag
-        input.installTap(onBus: 0, bufferSize: 512, format: format) { buffer, _ in
-            tapHealth.recordBuffer()
-            guard !muteFlag.isMuted else { return }
-            sender.append(buffer)
-            onAudioBuffer?(buffer)
+        do {
+            try AudioInputDevices.safeInstallTap(on: input, bus: 0, bufferSize: 512, format: nil) { buffer, _ in
+                tapHealth.recordBuffer()
+                guard !muteFlag.isMuted else { return }
+                sender.append(buffer)
+                onAudioBuffer?(buffer)
+            }
+            try AudioInputDevices.safeStartEngine(engine)
+        } catch {
+            stop()
+            throw error
         }
-        do { engine.prepare(); try engine.start() } catch { stop(); throw error }
         watchdogTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(2))
@@ -215,8 +228,7 @@ final class CloudSpeechCapture {
         watchdogTask?.cancel(); watchdogTask = nil
         if let observer = routeObserver { NotificationCenter.default.removeObserver(observer); routeObserver = nil }
         token = UUID()
-        engine?.stop()
-        engine?.inputNode.removeTap(onBus: 0)
+        AudioInputDevices.safeStopEngine(engine)
         engine = nil
         sender?.stop(); sender = nil
         receiving?.cancel(); heartbeat?.cancel()

@@ -1366,6 +1366,118 @@ final class InterviewSemanticEmbedder: @unchecked Sendable {
 /// combining BM25 IDF lexical scoring, EN↔KO interview concept graph, STT-resilient fuzzy/stemming,
 /// and on-device Apple NLEmbedding semantic cosine similarity.
 enum InterviewPreparedAnswerMatcher {
+    private struct PreparedDoc {
+        let item: InterviewPreparedAnswer
+        let normalizedTitle: String
+        let titleTokens: Set<String>
+        let keywordTokens: Set<String>
+        let koreanTokens: Set<String>
+        let bodyTokens: Set<String>
+        let allTokens: Set<String>
+        let concepts: Set<String>
+        let titleTrigrams: Set<String>
+        let embeddingText: String
+    }
+
+    private final class PreparedCorpusCache: @unchecked Sendable {
+        static let shared = PreparedCorpusCache()
+        private let lock = NSLock()
+        private var lastFingerprint: Int = 0
+        private var lastCount: Int = -1
+        private var cachedDocs: [PreparedDoc] = []
+        private var cachedTokenDF: [String: Int] = [:]
+        private var cachedConceptDF: [String: Int] = [:]
+
+        func corpus(for preparedAnswers: [InterviewPreparedAnswer]) -> (docs: [PreparedDoc], tokenDF: [String: Int], conceptDF: [String: Int]) {
+            var h = Hasher()
+            for item in preparedAnswers {
+                h.combine(item.id)
+                h.combine(item.question)
+                h.combine(item.keywords.count)
+                h.combine(item.englishAnswer.count)
+                h.combine(item.koreanNotes.count)
+                h.combine(item.followUpOrBackup.count)
+                h.combine(item.partTitle)
+            }
+            let fp = h.finalize()
+            lock.lock()
+            if lastCount == preparedAnswers.count && lastFingerprint == fp {
+                var refreshed = cachedDocs
+                let tokenDF = cachedTokenDF
+                let conceptDF = cachedConceptDF
+                lock.unlock()
+                if refreshed.count == preparedAnswers.count {
+                    for i in 0..<refreshed.count where refreshed[i].item.id == preparedAnswers[i].id {
+                        let old = refreshed[i]
+                        refreshed[i] = PreparedDoc(
+                            item: preparedAnswers[i],
+                            normalizedTitle: old.normalizedTitle,
+                            titleTokens: old.titleTokens,
+                            keywordTokens: old.keywordTokens,
+                            koreanTokens: old.koreanTokens,
+                            bodyTokens: old.bodyTokens,
+                            allTokens: old.allTokens,
+                            concepts: old.concepts,
+                            titleTrigrams: old.titleTrigrams,
+                            embeddingText: old.embeddingText
+                        )
+                    }
+                    return (refreshed, tokenDF, conceptDF)
+                }
+            } else {
+                lock.unlock()
+            }
+
+            let docs: [PreparedDoc] = preparedAnswers.map { item in
+                let normTitle = InterviewPreparedAnswerMatcher.normalizeSTTAndCompounds(item.question)
+                let normKeywords = item.keywords.map { InterviewPreparedAnswerMatcher.normalizeSTTAndCompounds($0) }.joined(separator: " ")
+                let normKorean = InterviewPreparedAnswerMatcher.normalizeSTTAndCompounds(item.koreanNotes.joined(separator: " "))
+                let normBody = InterviewPreparedAnswerMatcher.normalizeSTTAndCompounds(item.englishAnswer + " " + item.followUpOrBackup)
+                let normPart = InterviewPreparedAnswerMatcher.normalizeSTTAndCompounds(item.partTitle)
+
+                let titleSet = Set(InterviewPreparedAnswerMatcher.extractStemmedTokens(from: normTitle))
+                let kwSet = Set(InterviewPreparedAnswerMatcher.extractStemmedTokens(from: normKeywords))
+                let koSet = Set(InterviewPreparedAnswerMatcher.extractStemmedTokens(from: normKorean + " " + normPart))
+                let bodySet = Set(InterviewPreparedAnswerMatcher.extractStemmedTokens(from: normBody))
+                let allSet = titleSet.union(kwSet).union(koSet).union(bodySet)
+
+                let fullConceptSource = [normTitle, normKeywords, normKorean, normBody, normPart].joined(separator: " ")
+                let concepts = InterviewPreparedAnswerMatcher.detectConcepts(in: fullConceptSource)
+                let embedText = [item.question, item.keywords.prefix(4).joined(separator: ", ")]
+                    .filter { !$0.isEmpty }
+                    .joined(separator: " — ")
+
+                return PreparedDoc(
+                    item: item,
+                    normalizedTitle: normTitle,
+                    titleTokens: titleSet,
+                    keywordTokens: kwSet,
+                    koreanTokens: koSet,
+                    bodyTokens: bodySet,
+                    allTokens: allSet,
+                    concepts: concepts,
+                    titleTrigrams: InterviewPreparedAnswerMatcher.characterTrigrams(from: normTitle),
+                    embeddingText: embedText
+                )
+            }
+
+            var tokenDF: [String: Int] = [:]
+            var conceptDF: [String: Int] = [:]
+            for doc in docs {
+                for tok in doc.allTokens { tokenDF[tok, default: 0] += 1 }
+                for cid in doc.concepts { conceptDF[cid, default: 0] += 1 }
+            }
+
+            lock.lock()
+            lastFingerprint = fp
+            lastCount = preparedAnswers.count
+            cachedDocs = docs
+            cachedTokenDF = tokenDF
+            cachedConceptDF = conceptDF
+            lock.unlock()
+            return (docs, tokenDF, conceptDF)
+        }
+    }
     struct Match: Identifiable, Equatable, Sendable {
         var id: UUID { answer.id }
         var answer: InterviewPreparedAnswer
@@ -1523,60 +1635,12 @@ enum InterviewPreparedAnswerMatcher {
         let queryTrigrams = characterTrigrams(from: normalizedQuestionOnly)
         let compactQuery = compactAlnum(normalizedQuery)
 
-        // Precompute document-level fields and IDF tables across all prepared answers (N items)
-        struct PreparedDoc {
-            let item: InterviewPreparedAnswer
-            let normalizedTitle: String
-            let titleTokens: Set<String>
-            let keywordTokens: Set<String>
-            let koreanTokens: Set<String>
-            let bodyTokens: Set<String>
-            let allTokens: Set<String>
-            let concepts: Set<String>
-            let titleTrigrams: Set<String>
-            let embeddingText: String
-        }
-
-        let docs: [PreparedDoc] = preparedAnswers.map { item in
-            let normTitle = normalizeSTTAndCompounds(item.question)
-            let normKeywords = item.keywords.map { normalizeSTTAndCompounds($0) }.joined(separator: " ")
-            let normKorean = normalizeSTTAndCompounds(item.koreanNotes.joined(separator: " "))
-            let normBody = normalizeSTTAndCompounds(item.englishAnswer + " " + item.followUpOrBackup)
-            let normPart = normalizeSTTAndCompounds(item.partTitle)
-
-            let titleSet = Set(extractStemmedTokens(from: normTitle))
-            let kwSet = Set(extractStemmedTokens(from: normKeywords))
-            let koSet = Set(extractStemmedTokens(from: normKorean + " " + normPart))
-            let bodySet = Set(extractStemmedTokens(from: normBody))
-            let allSet = titleSet.union(kwSet).union(koSet).union(bodySet)
-
-            let fullConceptSource = [normTitle, normKeywords, normKorean, normBody, normPart].joined(separator: " ")
-            let concepts = detectConcepts(in: fullConceptSource)
-            let embedText = [item.question, item.keywords.prefix(4).joined(separator: ", ")]
-                .filter { !$0.isEmpty }
-                .joined(separator: " — ")
-
-            return PreparedDoc(
-                item: item,
-                normalizedTitle: normTitle,
-                titleTokens: titleSet,
-                keywordTokens: kwSet,
-                koreanTokens: koSet,
-                bodyTokens: bodySet,
-                allTokens: allSet,
-                concepts: concepts,
-                titleTrigrams: characterTrigrams(from: normTitle),
-                embeddingText: embedText
-            )
-        }
-
+        // Precompute document-level fields and IDF tables across all prepared answers (cached across interim ticks)
+        let corpus = PreparedCorpusCache.shared.corpus(for: preparedAnswers)
+        let docs = corpus.docs
+        let tokenDF = corpus.tokenDF
+        let conceptDF = corpus.conceptDF
         let nDocs = Double(max(1, docs.count))
-        var tokenDF: [String: Int] = [:]
-        var conceptDF: [String: Int] = [:]
-        for doc in docs {
-            for tok in doc.allTokens { tokenDF[tok, default: 0] += 1 }
-            for cid in doc.concepts { conceptDF[cid, default: 0] += 1 }
-        }
 
         func idf(for token: String) -> Double {
             let df = Double(tokenDF[token] ?? 0)
@@ -1854,7 +1918,7 @@ enum InterviewPreparedAnswerMatcher {
     private static func detectConcepts(in normalizedText: String) -> Set<String> {
         var hits = Set<String>()
         for cluster in conceptClusters {
-            if cluster.triggers.contains(where: { normalizedText.contains($0) }) {
+            if cluster.triggers.contains(where: { normalizedText.range(of: $0, options: .literal) != nil }) {
                 hits.insert(cluster.id)
             }
         }

@@ -377,24 +377,37 @@ final class AudioMuteFlag: @unchecked Sendable {
             }
         })
         if externalAudio { return }
-        let configured = try AudioInputDevices.configuredEngine(uid: inputDeviceUID)
+        let configured: (engine: AVAudioEngine, format: AVAudioFormat, deviceID: AudioDeviceID)
+        let explicitDeviceSelected: Bool
+        do {
+            configured = try AudioInputDevices.configuredEngine(uid: inputDeviceUID)
+            explicitDeviceSelected = !inputDeviceUID.isEmpty
+        } catch {
+            guard !inputDeviceUID.isEmpty else { throw error }
+            configured = try AudioInputDevices.configuredEngine(uid: "")
+            explicitDeviceSelected = false
+        }
         let engine = configured.engine
         let input = engine.inputNode
         let format = configured.format
         let expectedDeviceID = configured.deviceID
-        let explicitDeviceSelected = !inputDeviceUID.isEmpty
         let bufferer = bufferer
         let muteFlag = muteFlag
         let tapHealth = tapHealth
         tapHealth.reset()
-        input.installTap(onBus: 0, bufferSize: 512, format: format) { buffer, _ in
-            tapHealth.recordBuffer()
-            guard !muteFlag.isMuted else { return }
-            bufferer.append(buffer)
-            onAudioBuffer?(buffer)
+        do {
+            try AudioInputDevices.safeInstallTap(on: input, bus: 0, bufferSize: 512, format: nil) { buffer, _ in
+                tapHealth.recordBuffer()
+                guard !muteFlag.isMuted else { return }
+                bufferer.append(buffer)
+                onAudioBuffer?(buffer)
+            }
+            self.engine = engine
+            try AudioInputDevices.safeStartEngine(engine)
+        } catch {
+            stop()
+            throw error
         }
-        self.engine = engine
-        do { engine.prepare(); try engine.start() } catch { stop(); throw error }
         audioStartedAt = Date()
         tapHealth.reset(at: audioStartedAt)
         routeObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in Task { @MainActor in
@@ -607,7 +620,7 @@ final class AudioMuteFlag: @unchecked Sendable {
     private func stopMicrophone() {
         watchdogTask?.cancel(); watchdogTask = nil
         if let routeObserver { NotificationCenter.default.removeObserver(routeObserver); self.routeObserver = nil }
-        if let engine { engine.stop(); engine.inputNode.removeTap(onBus: 0); self.engine = nil }
+        if let engine { AudioInputDevices.safeStopEngine(engine); self.engine = nil }
     }
     func stop() {
         active = false; generation = UUID(); stopMicrophone(); bufferer.stop()

@@ -90,12 +90,15 @@ final class QuestionAudioClipRecorder: @unchecked Sendable {
                 let configured = try AudioInputDevices.configuredEngine(uid: effectiveUID)
                 let engine = configured.engine
                 let input = engine.inputNode
-                let format = configured.format
-                input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
+                try AudioInputDevices.safeInstallTap(on: input, bus: 0, bufferSize: 2048, format: nil) { [weak self] buffer, _ in
                     self?.append(buffer, source: .mic)
                 }
-                engine.prepare()
-                try engine.start()
+                do {
+                    try AudioInputDevices.safeStartEngine(engine)
+                } catch {
+                    AudioInputDevices.safeStopEngine(engine)
+                    throw error
+                }
                 queue.sync { self.standaloneEngine = engine }
             } catch {
                 queue.sync {
@@ -404,8 +407,7 @@ final class QuestionAudioClipRecorder: @unchecked Sendable {
 
     private func stopStandaloneEngineLocked() {
         if let engine = standaloneEngine {
-            engine.inputNode.removeTap(onBus: 0)
-            engine.stop()
+            AudioInputDevices.safeStopEngine(engine)
             standaloneEngine = nil
         }
     }

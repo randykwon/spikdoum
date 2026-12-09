@@ -382,7 +382,7 @@ final class SpeechCapture {
         expectedInputDeviceID = configured.deviceID
         explicitInputDeviceSelected = !inputDeviceUID.isEmpty
         let sink = sink, analyzer = speakerAnalyzer, recorder = onAudioBuffer
-        input.installTap(onBus: 0, bufferSize: 512, format: format) { buffer, _ in
+        try AudioInputDevices.safeInstallTap(on: input, bus: 0, bufferSize: 512, format: nil) { buffer, _ in
             sink.append(buffer)
             if !sink.isMuted {
                 analyzer?.append(buffer)
@@ -392,8 +392,12 @@ final class SpeechCapture {
         tapped = true
         sink.resetHealth()
         if let observer = routeObserver { NotificationCenter.default.removeObserver(observer); routeObserver = nil }
-        engine.prepare()
-        try engine.start()
+        do {
+            try AudioInputDevices.safeStartEngine(engine)
+        } catch {
+            stopAudio()
+            throw error
+        }
         let startedEngine = engine
         let expectedDeviceID = configured.deviceID
         let explicitDevice = explicitInputDeviceSelected
@@ -737,8 +741,8 @@ final class SpeechCapture {
 
     private func stopAudio() {
         if let observer = routeObserver { NotificationCenter.default.removeObserver(observer); routeObserver = nil }
-        engine.stop()
-        if tapped { engine.inputNode.removeTap(onBus: 0); tapped = false }
+        AudioInputDevices.safeStopEngine(engine, removeTap: tapped)
+        tapped = false
     }
 }
 

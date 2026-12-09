@@ -1582,7 +1582,7 @@ final class AppModel: ObservableObject {
         hasUnsavedChanges = true
         persistenceTask?.cancel()
         persistenceTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(700))
+            try? await Task.sleep(for: .milliseconds(2500))
             guard !Task.isCancelled else { return }
             self?.save()
         }

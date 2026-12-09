@@ -2,6 +2,7 @@ import Foundation
 import CoreAudio
 import AudioToolbox
 import AVFoundation
+import ObjCExceptionCatcher
 
 struct AudioInputDevice: Identifiable, Equatable {
     let id: AudioDeviceID
@@ -81,25 +82,116 @@ enum AudioInputDevices {
         guard id != kAudioObjectUnknown else { throw CaptureError.message("기본 입력 디바이스가 없습니다.") }
         return id
     }
+    static func isValidAudioFormat(_ format: AVAudioFormat) -> Bool {
+        format.sampleRate.isFinite && format.sampleRate > 0 && format.channelCount > 0 && format.channelCount <= 64
+    }
+
     static func configuredEngine(uid: String) throws -> (engine: AVAudioEngine, format: AVAudioFormat, deviceID: AudioDeviceID) {
-        let engine = AVAudioEngine()
-        let input = engine.inputNode
-        guard let unit = input.audioUnit else { throw CaptureError.message("오디오 입력 장치 초기화 실패") }
         var id = try resolve(uid: uid)
-        let status = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &id, UInt32(MemoryLayout.size(ofValue: id)))
-        guard status == noErr else { throw CaptureError.message("입력 디바이스 연결 실패 (\(status))") }
-        let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else { throw CaptureError.message("사용 가능한 마이크가 없습니다.") }
+        var engineResult: AVAudioEngine?
+        var formatResult: AVAudioFormat?
+        var swiftError: Error?
+        var objcError: NSError?
+
+        let ok = SpikDoumTryObjC({
+            let engine = AVAudioEngine()
+            let input = engine.inputNode
+            guard let unit = input.audioUnit else {
+                swiftError = CaptureError.message("오디오 입력 장치 초기화 실패")
+                return
+            }
+            let status = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &id, UInt32(MemoryLayout.size(ofValue: id)))
+            guard status == noErr else {
+                swiftError = CaptureError.message("입력 디바이스 연결 실패 (\(status))")
+                return
+            }
+            let outputFormat = input.outputFormat(forBus: 0)
+            let inputFormat = input.inputFormat(forBus: 0)
+            let chosenFormat = isValidAudioFormat(outputFormat) ? outputFormat : inputFormat
+            guard isValidAudioFormat(chosenFormat), isValidAudioFormat(inputFormat) else {
+                swiftError = CaptureError.message("사용 가능한 마이크 형식이 준비되지 않았습니다. 잠시 후 다시 시도해주세요.")
+                return
+            }
+            engineResult = engine
+            formatResult = chosenFormat
+        }, &objcError)
+
+        if !ok {
+            let reason = objcError?.localizedDescription ?? "오디오 입력 초기화 예외"
+            throw CaptureError.message("마이크 초기화 실패: \(reason)")
+        }
+        if let swiftError { throw swiftError }
+        guard let engine = engineResult, let format = formatResult else {
+            throw CaptureError.message("사용 가능한 마이크가 없습니다.")
+        }
         return (engine, format, id)
     }
 
+    /// Safely installs an `AVAudioNode` tap inside an Objective-C `@try / @catch` guard so CoreAudio/AVFAudio
+    /// format-change or device-disconnect `NSException`s can never unwind through Swift Concurrency and crash the app.
+    /// Passes `format: nil` by default so AVAudioEngine uses the node's live hardware format cleanly.
+    static func safeInstallTap(
+        on input: AVAudioNode,
+        bus: AVAudioNodeBus = 0,
+        bufferSize: AVAudioFrameCount = 512,
+        format: AVAudioFormat? = nil,
+        block: @escaping AVAudioNodeTapBlock
+    ) throws {
+        var objcError: NSError?
+        let ok = SpikDoumTryObjC({
+            input.removeTap(onBus: bus)
+            input.installTap(onBus: bus, bufferSize: bufferSize, format: format, block: block)
+        }, &objcError)
+        if !ok {
+            let reason = objcError?.localizedDescription ?? "AVAudioNode installTap 예외"
+            throw CaptureError.message("마이크 오디오 탭 설치 실패: \(reason)")
+        }
+    }
+
+    /// Safely prepares and starts an `AVAudioEngine`, converting any Objective-C `NSException` into a Swift `Error`.
+    static func safeStartEngine(_ engine: AVAudioEngine) throws {
+        var swiftError: Error?
+        var objcError: NSError?
+        let ok = SpikDoumTryObjC({
+            engine.prepare()
+            do {
+                try engine.start()
+            } catch {
+                swiftError = error
+            }
+        }, &objcError)
+        if !ok {
+            let reason = objcError?.localizedDescription ?? "AVAudioEngine start 예외"
+            throw CaptureError.message("마이크 오디오 엔진 시작 실패: \(reason)")
+        }
+        if let swiftError { throw swiftError }
+    }
+
+    /// Safely stops an `AVAudioEngine` and removes bus 0 tap without ever throwing an Objective-C `NSException`.
+    static func safeStopEngine(_ engine: AVAudioEngine?, removeTap: Bool = true) {
+        guard let engine else { return }
+        var ignoredError: NSError?
+        _ = SpikDoumTryObjC({
+            if removeTap {
+                engine.inputNode.removeTap(onBus: 0)
+            }
+            engine.stop()
+        }, &ignoredError)
+    }
+
     static func currentInputDeviceID(of engine: AVAudioEngine) -> AudioDeviceID? {
-        guard let unit = engine.inputNode.audioUnit else { return nil }
-        var deviceID: AudioDeviceID = 0
-        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
-        let status = AudioUnitGetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &deviceID, &size)
-        guard status == noErr, deviceID != kAudioObjectUnknown else { return nil }
-        return deviceID
+        var result: AudioDeviceID? = nil
+        var ignoredError: NSError?
+        _ = SpikDoumTryObjC({
+            guard let unit = engine.inputNode.audioUnit else { return }
+            var deviceID: AudioDeviceID = 0
+            var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+            let status = AudioUnitGetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &deviceID, &size)
+            if status == noErr, deviceID != kAudioObjectUnknown {
+                result = deviceID
+            }
+        }, &ignoredError)
+        return result
     }
 
     struct MicRouteHealthSnapshot: Equatable, Sendable {
@@ -125,13 +217,22 @@ enum AudioInputDevices {
         isMuted: Bool,
         startedAt: Date
     ) -> MicRouteHealthSnapshot {
-        let currentFormat = engine.inputNode.outputFormat(forBus: 0)
+        var currentSampleRate: Double = 0
+        var currentChannelCount: AVAudioChannelCount = 0
+        var isRunning = false
+        var ignoredError: NSError?
+        _ = SpikDoumTryObjC({
+            let currentFormat = engine.inputNode.outputFormat(forBus: 0)
+            currentSampleRate = currentFormat.sampleRate
+            currentChannelCount = currentFormat.channelCount
+            isRunning = engine.isRunning
+        }, &ignoredError)
         return MicRouteHealthSnapshot(
-            isRunning: engine.isRunning,
+            isRunning: isRunning,
             expectedSampleRate: expectedFormat.sampleRate,
-            currentSampleRate: currentFormat.sampleRate,
+            currentSampleRate: currentSampleRate,
             expectedChannelCount: expectedFormat.channelCount,
-            currentChannelCount: currentFormat.channelCount,
+            currentChannelCount: currentChannelCount,
             expectedDeviceID: expectedDeviceID,
             currentDeviceID: currentInputDeviceID(of: engine),
             explicitDeviceSelected: explicitDeviceSelected,
