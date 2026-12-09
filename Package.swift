@@ -9,13 +9,19 @@ let package = Package(
         .package(url: "https://github.com/FluidInference/FluidAudio.git", from: "0.18.4", traits: [])
     ],
     targets: [
+        .target(
+            name: "ObjCExceptionCatcher",
+            path: "Sources/ObjCExceptionCatcher",
+            publicHeadersPath: "include"
+        ),
         .executableTarget(
             name: "SpikDoum",
             dependencies: [
+                "ObjCExceptionCatcher",
                 .product(name: "FluidAudio", package: "FluidAudio")
             ]
         ),
-        .testTarget(name: "SpikDoumTests", dependencies: ["SpikDoum"])
+        .testTarget(name: "SpikDoumTests", dependencies: ["SpikDoum", "ObjCExceptionCatcher"])
     ],
     swiftLanguageModes: [.v5]
 )
