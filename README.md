@@ -40,7 +40,7 @@
 - **Live UI Localization**: Instant in-app UI language switching (`System Default`, `한국어`, `English`, `日本語`, `简体中文`) with no restart required.
 - **One-Click Korean / English / 12-Language Translation**: Switch translation output language directly in the Translation panel (`한국어` / `EN` / 12 languages) with automatic re-translation of the current conversation.
 - **4 Translation Engines**:
-  - **Apple Translation**: On-device translation with low-latency NMT priority and automatic fallback.
+  - **Apple Translation**: Korean translation prefers the installed high-fidelity model. If the Apple language pack is missing, the app can use the selected local translation model when installed.
   - **Bundled Managed Local LLM (`llama.cpp` Metal GPU)**: 10 verified downloadable GGUF models (`Qwen2.5 0.5B/1.5B/3B/7B`, `Qwen3 1.7B/4B`, `Gemma 2 2B`, `Gemma 3 4B/12B`, `Llama 3.2 3B`) + custom local `.gguf` import.
   - **Azure Translator**: Automatic source-language detection.
   - **Custom Local Translation API**: Configurable POST endpoint, JSON template, and response path.

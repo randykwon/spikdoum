@@ -264,7 +264,7 @@ struct LinkedConversationView: View {
             GeometryReader { geo in
                 let widths = columnWidths(totalWidth: max(260, geo.size.width - 52))
                 VStack(alignment: .leading, spacing: 6) {
-                    if rowStyle == .sideBySide {
+                    if rowStyle == .sideBySide && !needsStackedLayout(widths) {
                         columnHeaders(widths: widths)
                     }
                     ZStack(alignment: newestFirst ? .topTrailing : .bottomTrailing) {
@@ -415,9 +415,7 @@ struct LinkedConversationView: View {
 
             Spacer(minLength: 4)
 
-            let narrowColumns = effectiveShowSTT && effectiveShowTranslation &&
-                (widths.translation < model.panelTypography.translation * 13 || widths.stt < 150)
-            if rowStyle == .stacked || narrowColumns {
+            if rowStyle == .stacked {
                 PanelFontButton(title: "STT 원문", value: $model.sttAppearance.fontSize, range: STTAppearance.minFontSize...STTAppearance.maxFontSize, defaultValue: 20)
                 PanelFontButton(title: "번역", value: $model.panelTypography.translation, defaultValue: 19)
             }
@@ -657,7 +655,30 @@ struct LinkedConversationView: View {
                                         .fixedSize(horizontal: true, vertical: false)
                                 }
                                 Spacer(minLength: 4)
-                                if effectiveShowTranslation {
+                                if effectiveShowSTT {
+                                    Button {
+                                        showPinnedRecentCard.toggle()
+                                    } label: {
+                                        Label(showPinnedRecentCard ? "번역 창 숨기기" : "번역 창 보기", systemImage: showPinnedRecentCard ? "eye.slash" : "eye")
+                                            .font(.caption2.weight(.medium))
+                                            .lineLimit(1)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .foregroundStyle(showPinnedRecentCard ? Color.secondary : Color.purple)
+                                            .background(showPinnedRecentCard ? Color.secondary.opacity(0.10) : Color.purple.opacity(0.14), in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .help(showPinnedRecentCard ? "아래 최근 고정 번역 창을 숨기고 실시간 STT 창만 남깁니다" : "숨겨둔 최근 고정 번역 창을 다시 표시합니다")
+                                }
+                                HStack(spacing: 4) {
+                                    Text("STT \(Int(model.sttAppearance.fontSize))pt")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                    PanelFontButton(title: "STT 원문", value: $model.sttAppearance.fontSize, range: STTAppearance.minFontSize...STTAppearance.maxFontSize, defaultValue: 20)
+                                    if effectiveShowTranslation {
                                         PanelFontButton(title: "번역", value: $model.panelTypography.translation, defaultValue: 19)
                                     }
                                 }
@@ -1036,6 +1057,11 @@ struct LinkedConversationView: View {
         }
     }
 
+    private func needsStackedLayout(_ widths: (stt: CGFloat, translation: CGFloat, coach: CGFloat)) -> Bool {
+        effectiveShowSTT && effectiveShowTranslation &&
+            (widths.translation < model.panelTypography.translation * 13 || widths.stt < 150)
+    }
+
     private func linkedRow(
         _ block: ConversationBlock,
         conversation: Conversation,
@@ -1058,10 +1084,15 @@ struct LinkedConversationView: View {
         return VStack(alignment: .leading, spacing: compactDensity ? 5 : 8) {
             rowMetaBar(block: block, selected: selected, latest: latest, sourceTag: sourceTag, isMic: isMic, displaySTT: displaySTT, onHidePinnedCard: onHidePinnedCard)
 
-            let narrowColumns = effectiveShowSTT && effectiveShowTranslation &&
-                (widths.translation < model.panelTypography.translation * 13 || widths.stt < 150)
-            if rowStyle == .stacked || narrowColumns {
+            if rowStyle == .stacked || needsStackedLayout(widths) {
                 VStack(alignment: .leading, spacing: compactDensity ? 5 : 7) {
+                    if effectiveShowTranslation {
+                        translationBody(block: block, inPlaceStreaming: inPlaceStreaming)
+                            .padding(.horizontal, innerPad)
+                            .padding(.vertical, compactDensity ? 5 : 8)
+                            .background((isMic ? Color.teal : Color.purple).opacity(latest ? 0.09 : 0.05), in: RoundedRectangle(cornerRadius: 8))
+                    }
+
                     if effectiveShowSTT {
                         Text(displaySTT)
                             .font(.system(size: latest ? model.sttAppearance.latestFontSize : model.sttAppearance.fontSize, weight: latest ? .semibold : .regular))
@@ -1078,37 +1109,7 @@ struct LinkedConversationView: View {
                             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.secondary.opacity(0.18), lineWidth: 0.7))
                     }
 
-                    if effectiveShowTranslation {
-                        translationBody(block: block, inPlaceStreaming: inPlaceStreaming)
-                            .padding(.horizontal, innerPad)
-                            .padding(.vertical, compactDensity ? 5 : 8)
-                            .background((isMic ? Color.teal : Color.purple).opacity(latest ? 0.09 : 0.05), in: RoundedRectangle(cornerRadius: 8))
-                    }
-
-                    if effectiveShowSTT {
-                                    Button {
-                                        showPinnedRecentCard.toggle()
-                                    } label: {
-                                        Label(showPinnedRecentCard ? "번역 창 숨기기" : "번역 창 보기", systemImage: showPinnedRecentCard ? "eye.slash" : "eye")
-                                            .font(.caption2.weight(.medium))
-                                            .lineLimit(1)
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .foregroundStyle(showPinnedRecentCard ? Color.secondary : Color.purple)
-                                            .background(showPinnedRecentCard ? Color.secondary.opacity(0.10) : Color.purple.opacity(0.14), in: Capsule())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .fixedSize(horizontal: true, vertical: false)
-                                    .help(showPinnedRecentCard ? "아래 최근 고정 번역 창을 숨기고 실시간 STT 창만 남깁니다" : "숨겨둔 최근 고정 번역 창을 다시 표시합니다")
-                                }
-                                HStack(spacing: 4) {
-                                    Text("STT \(Int(model.sttAppearance.fontSize))pt")
-                                        .font(.caption2.monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                        .fixedSize(horizontal: true, vertical: false)
-                                    PanelFontButton(title: "STT 원문", value: $model.sttAppearance.fontSize, range: STTAppearance.minFontSize...STTAppearance.maxFontSize, defaultValue: 20)
-                                    if showInlineAdvice && effectiveShowCoach && !block.advice.isEmpty {
+                    if showInlineAdvice && effectiveShowCoach && !block.advice.isEmpty {
                         VStack(alignment: .leading, spacing: 5) {
                             ForEach(block.advice) { item in
                                 AdviceCardBody(advice: item, fontSize: model.panelTypography.advice)
