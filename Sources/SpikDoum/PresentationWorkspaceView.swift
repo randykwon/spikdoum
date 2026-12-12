@@ -20,6 +20,8 @@ struct PresentationWorkspaceView: View {
     @State private var showingCardReadabilityPopover = false
     @State private var showOnlyUnmentionedCues = false
     @State private var quickEditingCardIndex: Int? = nil
+    @State private var accessoryTab: PresentationAccessoryTab = .tools
+    @AppStorage("presentationAccessoryOpenV1") private var accessoryOpen = false
     @AppStorage("presentationHeaderExpandedV2") private var headerExpanded = false
     @AppStorage("presentationLiveSTTCollapsedV1") private var liveCaptionCollapsed = false
     @AppStorage("presentationLiveSTTSlotHeightV1") private var liveCaptionSlotHeight: Double = 116
@@ -56,6 +58,27 @@ struct PresentationWorkspaceView: View {
         case liveCoach
         case questions
         case dictionary
+    }
+
+    private enum PresentationAccessoryTab: String, CaseIterable {
+        case tools = "보조 도구"
+        case flow = "발표 플로우"
+        case slides = "슬라이드"
+
+        var icon: String {
+            switch self {
+            case .tools: return "checklist"
+            case .flow: return "point.topleft.down.to.point.bottomright.curvepath.fill"
+            case .slides: return "play.rectangle.on.rectangle.fill"
+            }
+        }
+    }
+
+    private func toggleAccessory(_ tab: PresentationAccessoryTab) {
+        let shouldClose = accessoryOpen && accessoryTab == tab
+        accessoryTab = tab
+        accessoryOpen = !shouldClose
+        model.setSlidePreviewPanelVisible(accessoryOpen && tab == .slides)
     }
 
     private var session: PresentationSession { model.activePresentation }
@@ -439,29 +462,40 @@ struct PresentationWorkspaceView: View {
 
                 Spacer(minLength: 4)
 
-                // Graphical Flow Map & Live Slide Screen Panel Toggles
+                // Optional presentation panels stay in one collapsible side area.
                 if !session.inQAMode {
                     Button {
-                        showFlowPanel.toggle()
+                        toggleAccessory(.flow)
                     } label: {
                         Label("플로우", systemImage: "point.topleft.down.to.point.bottomright.curvepath.fill")
                             .font(.caption2.weight(.semibold))
                     }
                     .controlSize(.small)
                     .buttonStyle(.bordered)
-                    .tint(showFlowPanel ? .purple : .secondary)
-                    .help(showFlowPanel ? "발표 플로우 그래픽 패널 숨기기" : "스크립트 기반 발표 플로우 그래픽 패널 열기")
+                    .tint(accessoryOpen && accessoryTab == .flow ? .purple : .secondary)
+                    .help("오른쪽에서 발표 플로우 보기 또는 접기")
 
                     Button {
-                        model.setSlidePreviewPanelVisible(!model.showSlidePreviewPanel)
+                        toggleAccessory(.slides)
                     } label: {
                         Label("슬라이드", systemImage: "play.rectangle.on.rectangle.fill")
                             .font(.caption2.weight(.semibold))
                     }
                     .controlSize(.small)
                     .buttonStyle(.bordered)
-                    .tint(model.showSlidePreviewPanel ? .indigo : .secondary)
-                    .help(model.showSlidePreviewPanel ? "오른쪽 발표 슬라이드 화면 패널 숨기기" : "오른쪽에 실시간 발표 슬라이드 화면 패널 열기 (발표 시작 시 자동 표시)")
+                    .tint(accessoryOpen && accessoryTab == .slides ? .indigo : .secondary)
+                    .help("오른쪽에서 슬라이드 미리보기 또는 접기")
+
+                    Button {
+                        toggleAccessory(.tools)
+                    } label: {
+                        Label("도구", systemImage: "checklist")
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .controlSize(.small)
+                    .buttonStyle(.bordered)
+                    .tint(accessoryOpen && accessoryTab == .tools ? .teal : .secondary)
+                    .help("오른쪽에서 체크리스트·질문기록·표현 사전 보기 또는 접기")
                 }
 
                 // Screen-Share Privacy Icon Toggle
@@ -2225,59 +2259,79 @@ struct PresentationWorkspaceView: View {
     // MARK: - 2D Movable & Persisted Presentation Dock Layouts
 
     private var presentationNormalDockWorkspace: some View {
-        let visibleSet: Set<PresentationPanelKind> = {
-            var set: Set<PresentationPanelKind> = [.cueCards, .liveSTT, .tools]
-            if showFlowPanel { set.insert(.flowMap) }
-            if model.showSlidePreviewPanel { set.insert(.slidePreview) }
-            return set
-        }()
-        let columns = model.panelLayout.presentationDock.visibleColumns(including: visibleSet)
-        let structureID = columns.map { $0.map(\.rawValue).joined(separator: "+") }.joined(separator: "|")
-            + (liveCaptionCollapsed ? "-capCollapsed" : "-capOpen")
-
         return HSplitView {
-            ForEach(Array(columns.enumerated()), id: \.element) { colIdx, colPanels in
-                let isFirst = colIdx == 0
-                let isLast = colIdx == columns.count - 1
-                let hasCueCards = colPanels.contains(.cueCards)
-                let isFlowOnlyColumn = colPanels == [.flowMap]
-                let isSlideOnlyColumn = colPanels == [.slidePreview]
+            cueCardColumn
+                .frame(minWidth: 340, idealWidth: 650, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
-                Group {
-                    if colPanels.count == 1, let only = colPanels.first {
-                        presentationDockPanelView(only, visibleSet: visibleSet, isStacked: false)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else if colPanels.contains(.liveSTT) && liveCaptionCollapsed {
-                        VStack(alignment: .leading, spacing: 8) {
-                            ForEach(colPanels, id: \.self) { panel in
-                                presentationDockPanelView(panel, visibleSet: visibleSet, isStacked: true)
-                                    .frame(maxHeight: panel == .liveSTT ? nil : .infinity)
-                            }
+            liveSelfCaptionCard
+                .frame(minWidth: 340, idealWidth: 630, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+
+            HStack(alignment: .top, spacing: 0) {
+                VStack(spacing: 8) {
+                    ForEach(PresentationAccessoryTab.allCases, id: \.self) { tab in
+                        Button {
+                            toggleAccessory(tab)
+                        } label: {
+                            Image(systemName: tab.icon)
+                                .frame(width: 28, height: 28)
+                                .foregroundStyle(accessoryOpen && accessoryTab == tab ? Color.accentColor : Color.secondary)
+                                .background(accessoryOpen && accessoryTab == tab ? Color.accentColor.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 7))
                         }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else {
-                        VSplitView {
-                            ForEach(Array(colPanels.enumerated()), id: \.element) { rowIdx, panel in
-                                presentationDockPanelView(panel, visibleSet: visibleSet, isStacked: true)
-                                    .padding(.top, rowIdx == 0 ? 0 : 6)
-                                    .padding(.bottom, rowIdx == colPanels.count - 1 ? 0 : 6)
-                                    .frame(minHeight: panel == .liveSTT ? 180 : 170, maxHeight: .infinity)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .buttonStyle(.plain)
+                        .help("\(tab.rawValue) \(accessoryOpen && accessoryTab == tab ? "접기" : "보기")")
                     }
+                    Spacer(minLength: 0)
                 }
-                .frame(
-                    minWidth: hasCueCards ? 380 : (isSlideOnlyColumn ? 320 : (isFlowOnlyColumn ? 220 : 280)),
-                    idealWidth: hasCueCards ? 540 : (isSlideOnlyColumn ? 420 : (isFlowOnlyColumn ? 260 : 350)),
-                    maxWidth: .infinity,
-                    maxHeight: .infinity
-                )
-                .padding(.leading, isFirst ? 0 : 8)
-                .padding(.trailing, isLast ? 0 : 8)
+                .padding(.top, 6)
+                .frame(width: 36, maxHeight: .infinity)
+
+                if accessoryOpen {
+                    Rectangle()
+                        .fill(Color.secondary.opacity(0.18))
+                        .frame(width: 1)
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 6) {
+                            Label(accessoryTab.rawValue, systemImage: accessoryTab.icon)
+                                .font(.caption.bold())
+                            Spacer(minLength: 2)
+                            Button {
+                                accessoryOpen = false
+                                model.setSlidePreviewPanelVisible(false)
+                            } label: {
+                                Image(systemName: "chevron.right")
+                            }
+                            .buttonStyle(.plain)
+                            .help("보조 패널 접기")
+                        }
+                        .padding(.horizontal, 6)
+                        .frame(height: 26)
+
+                        Group {
+                            switch accessoryTab {
+                            case .tools:
+                                presentationToolsPanel
+                            case .flow:
+                                presentationFlowMapPanel
+                            case .slides:
+                                PresentationSlidePreviewPanelView(
+                                    model: model,
+                                    pptSync: pptSync,
+                                    capturer: model.slidePreviewCapturer,
+                                    activeCard: activeCard,
+                                    totalCards: cards.count,
+                                    onMoveCard: { delta in moveCard(by: delta) }
+                                )
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    }
+                    .padding(.leading, 8)
+                    .frame(minWidth: 240, idealWidth: 320, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                }
             }
+            .frame(minWidth: accessoryOpen ? 285 : 36, idealWidth: accessoryOpen ? 360 : 36, maxWidth: accessoryOpen ? .infinity : 36, maxHeight: .infinity, alignment: .topLeading)
         }
-        .id(structureID)
         .transaction { $0.animation = nil }
     }
 
