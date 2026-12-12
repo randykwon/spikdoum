@@ -2653,16 +2653,14 @@ struct PresentationWorkspaceView: View {
     private var liveSelfCaptionCard: some View {
         let latestBlocks: [ConversationBlock] = {
             guard let convo = model.displayConversation else { return [] }
-            // Fast tail slice so live caption stays O(1) even in long 60-minute presentations.
-            if let spans = convo.transcriptSpans, spans.count > 24 {
-                var tailConvo = convo
-                tailConvo.transcriptSpans = Array(spans.suffix(24))
-                if let translations = convo.translations, translations.count > 20 {
-                    tailConvo.translations = Array(translations.suffix(20))
-                }
-                return Array(ConversationBlocks.make(tailConvo).suffix(12).reversed())
+            // Validate translations against the complete transcript before selecting recent rows.
+            let blocks = ConversationBlocks.make(convo)
+            var recent = Array(blocks.suffix(12).reversed())
+            if !recent.contains(where: { $0.translation != nil }),
+               let latestTranslated = blocks.last(where: { $0.translation != nil }) {
+                recent = [latestTranslated] + recent.prefix(11)
             }
-            return Array(ConversationBlocks.make(convo).suffix(12).reversed())
+            return recent
         }()
         let effectiveLiveHeight: CGFloat = max(
             CGFloat(liveCaptionSlotHeight),
