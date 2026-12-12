@@ -248,6 +248,16 @@ struct LinkedConversationView: View {
                     controlHeader
                 }
             }
+            if effectiveShowTranslation, let error = model.translationError {
+                HStack {
+                    Text(error).font(.caption).foregroundStyle(.orange).textSelection(.enabled)
+                    Spacer()
+                    if model.missingTranslationPair != nil {
+                        Button("언어 준비") { model.prepareTranslationLanguages() }.disabled(model.preparingTranslation)
+                    }
+                    Button("다시 시도") { model.translateLatest() }.disabled(model.translating)
+                }.controlSize(.small)
+            }
             if showingSearch {
                 searchBar
             }
@@ -405,7 +415,9 @@ struct LinkedConversationView: View {
 
             Spacer(minLength: 4)
 
-            if rowStyle == .stacked {
+            let narrowColumns = effectiveShowSTT && effectiveShowTranslation &&
+                (widths.translation < model.panelTypography.translation * 13 || widths.stt < 150)
+            if rowStyle == .stacked || narrowColumns {
                 PanelFontButton(title: "STT 원문", value: $model.sttAppearance.fontSize, range: STTAppearance.minFontSize...STTAppearance.maxFontSize, defaultValue: 20)
                 PanelFontButton(title: "번역", value: $model.panelTypography.translation, defaultValue: 19)
             }
@@ -599,8 +611,9 @@ struct LinkedConversationView: View {
                 let usePinnedStage = pinLatestSpotlight && trimmedQuery.isEmpty
                 let pinCount = max(1, min(2, pinnedSpotlightCount))
                 let showPinnedCardArea = usePinnedStage && (showPinnedRecentCard || !effectiveShowSTT)
-                let pinnedBlocks = showPinnedCardArea ? Array(filteredBlocks.suffix(pinCount).reversed()) : []
-                let historySource = showPinnedCardArea ? Array(filteredBlocks.dropLast(pinnedBlocks.count)) : filteredBlocks
+                let pinnedBlocks = showPinnedCardArea ? ConversationBlocks.pinned(filteredBlocks, count: pinCount, preferTranslation: effectiveShowTranslation) : []
+                let pinnedIDs = Set(pinnedBlocks.map(\.id))
+                let historySource = showPinnedCardArea ? filteredBlocks.filter { !pinnedIDs.contains($0.id) } : filteredBlocks
                 let orderedBlocks = (usePinnedStage || newestFirst) ? Array(historySource.reversed()) : historySource
                 let latestBlockID = allBlocks.last?.id
                 let linkedAdviceIDs = Set(allBlocks.flatMap { $0.advice.map(\.id) })
@@ -644,30 +657,7 @@ struct LinkedConversationView: View {
                                         .fixedSize(horizontal: true, vertical: false)
                                 }
                                 Spacer(minLength: 4)
-                                if effectiveShowSTT {
-                                    Button {
-                                        showPinnedRecentCard.toggle()
-                                    } label: {
-                                        Label(showPinnedRecentCard ? "번역 창 숨기기" : "번역 창 보기", systemImage: showPinnedRecentCard ? "eye.slash" : "eye")
-                                            .font(.caption2.weight(.medium))
-                                            .lineLimit(1)
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .foregroundStyle(showPinnedRecentCard ? Color.secondary : Color.purple)
-                                            .background(showPinnedRecentCard ? Color.secondary.opacity(0.10) : Color.purple.opacity(0.14), in: Capsule())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .fixedSize(horizontal: true, vertical: false)
-                                    .help(showPinnedRecentCard ? "아래 최근 고정 번역 창을 숨기고 실시간 STT 창만 남깁니다" : "숨겨둔 최근 고정 번역 창을 다시 표시합니다")
-                                }
-                                HStack(spacing: 4) {
-                                    Text("STT \(Int(model.sttAppearance.fontSize))pt")
-                                        .font(.caption2.monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                        .fixedSize(horizontal: true, vertical: false)
-                                    PanelFontButton(title: "STT 원문", value: $model.sttAppearance.fontSize, range: STTAppearance.minFontSize...STTAppearance.maxFontSize, defaultValue: 20)
-                                    if effectiveShowTranslation {
+                                if effectiveShowTranslation {
                                         PanelFontButton(title: "번역", value: $model.panelTypography.translation, defaultValue: 19)
                                     }
                                 }
@@ -720,12 +710,12 @@ struct LinkedConversationView: View {
                                                         block,
                                                         conversation: conversation,
                                                         latest: isLatest,
-                                                        inPlaceStreaming: isLatest && block.translation == nil && model.followLive,
+                                                        inPlaceStreaming: isTranslating(block),
                                                         widths: widths,
                                                         showInlineAdvice: false,
                                                         pinnedCardMinHeight: 56,
                                                         onHidePinnedCard: effectiveShowSTT ? { showPinnedRecentCard = false } : nil
-                                                    )
+                                                    ).id(block.id)
                                                 }
                                             }
                                             Color.clear.frame(height: 1).id("pinned-stage-bottom")
@@ -733,14 +723,9 @@ struct LinkedConversationView: View {
                                         .frame(maxWidth: .infinity, alignment: .topLeading)
                                     }
                                     .frame(maxHeight: .infinity)
-                                    .onChange(of: pinnedBlocks.first?.text) { _, next in
-                                        guard model.followLive, let next,
-                                              (next.count > 140 || next.filter({ $0 == "\n" }).count >= 3) else { return }
-                                        var t = Transaction()
-                                        t.disablesAnimations = true
-                                        withTransaction(t) {
-                                            pinnedProxy.scrollTo("pinned-stage-bottom", anchor: .bottom)
-                                        }
+                                    .onChange(of: pinnedBlocks.first?.id) { _, id in
+                                        guard model.followLive, let id else { return }
+                                        pinnedProxy.scrollTo(id, anchor: .top)
                                     }
                                 }
                             }
@@ -834,7 +819,7 @@ struct LinkedConversationView: View {
                                         block,
                                         conversation: conversation,
                                         latest: isLatest,
-                                        inPlaceStreaming: isLatest && block.translation == nil && model.followLive,
+                                        inPlaceStreaming: isTranslating(block),
                                         widths: widths,
                                         showInlineAdvice: effectiveShowInlineCoach
                                     )
@@ -1019,27 +1004,18 @@ struct LinkedConversationView: View {
         .frame(height: 18)
     }
 
+    private func isTranslating(_ block: ConversationBlock) -> Bool {
+        model.followLive && model.translating && block.translation == nil &&
+            block.start <= model.translationSourceStart && model.translationSourceStart < block.end
+    }
+
     @ViewBuilder
     private func translationBody(block: ConversationBlock, inPlaceStreaming: Bool) -> some View {
         if let entry = block.translation {
-            Text(entry.translated)
-                .font(.system(size: model.panelTypography.translation, weight: .medium))
-                .multilineTextAlignment(.leading)
-                .lineLimit(nil)
-                .lineSpacing(compactDensity ? 3 : 5)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
+            TranslationReadingText(text: entry.translated, size: model.panelTypography.translation, compact: compactDensity)
         } else if inPlaceStreaming && !model.liveTranslation.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
-                Text(model.liveTranslation)
-                    .font(.system(size: model.panelTypography.translation, weight: .medium))
-                    .multilineTextAlignment(.leading)
-                    .lineLimit(nil)
-                    .lineSpacing(compactDensity ? 3 : 5)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
+                TranslationReadingText(text: model.liveTranslation, size: model.panelTypography.translation, compact: compactDensity)
                 HStack(spacing: 5) {
                     ProgressView().controlSize(.mini)
                     Text("실시간 번역 중…").font(.caption2).foregroundStyle(.secondary)
@@ -1082,7 +1058,9 @@ struct LinkedConversationView: View {
         return VStack(alignment: .leading, spacing: compactDensity ? 5 : 8) {
             rowMetaBar(block: block, selected: selected, latest: latest, sourceTag: sourceTag, isMic: isMic, displaySTT: displaySTT, onHidePinnedCard: onHidePinnedCard)
 
-            if rowStyle == .stacked {
+            let narrowColumns = effectiveShowSTT && effectiveShowTranslation &&
+                (widths.translation < model.panelTypography.translation * 13 || widths.stt < 150)
+            if rowStyle == .stacked || narrowColumns {
                 VStack(alignment: .leading, spacing: compactDensity ? 5 : 7) {
                     if effectiveShowSTT {
                         Text(displaySTT)
@@ -1107,7 +1085,30 @@ struct LinkedConversationView: View {
                             .background((isMic ? Color.teal : Color.purple).opacity(latest ? 0.09 : 0.05), in: RoundedRectangle(cornerRadius: 8))
                     }
 
-                    if showInlineAdvice && effectiveShowCoach && !block.advice.isEmpty {
+                    if effectiveShowSTT {
+                                    Button {
+                                        showPinnedRecentCard.toggle()
+                                    } label: {
+                                        Label(showPinnedRecentCard ? "번역 창 숨기기" : "번역 창 보기", systemImage: showPinnedRecentCard ? "eye.slash" : "eye")
+                                            .font(.caption2.weight(.medium))
+                                            .lineLimit(1)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .foregroundStyle(showPinnedRecentCard ? Color.secondary : Color.purple)
+                                            .background(showPinnedRecentCard ? Color.secondary.opacity(0.10) : Color.purple.opacity(0.14), in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .help(showPinnedRecentCard ? "아래 최근 고정 번역 창을 숨기고 실시간 STT 창만 남깁니다" : "숨겨둔 최근 고정 번역 창을 다시 표시합니다")
+                                }
+                                HStack(spacing: 4) {
+                                    Text("STT \(Int(model.sttAppearance.fontSize))pt")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                    PanelFontButton(title: "STT 원문", value: $model.sttAppearance.fontSize, range: STTAppearance.minFontSize...STTAppearance.maxFontSize, defaultValue: 20)
+                                    if showInlineAdvice && effectiveShowCoach && !block.advice.isEmpty {
                         VStack(alignment: .leading, spacing: 5) {
                             ForEach(block.advice) { item in
                                 AdviceCardBody(advice: item, fontSize: model.panelTypography.advice)
@@ -1206,9 +1207,7 @@ struct LinkedConversationView: View {
                         .font(.system(size: model.sttAppearance.fontSize))
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    Text(preview.translated)
-                        .font(.system(size: model.panelTypography.translation))
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    TranslationReadingText(text: preview.translated, size: model.panelTypography.translation, compact: compactDensity)
                 }
             }
             if effectiveShowInlineCoach && (!model.liveResponse.isEmpty || model.generating) {

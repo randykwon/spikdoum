@@ -873,6 +873,7 @@ final class AppModel: ObservableObject {
     @Published var preparingTranslation = false
     @Published var translating = false
     @Published var liveTranslation = ""
+    var translationSourceStart = 0
     @Published var translationSource = ""
     @Published var translationError: String?
     var translationTask: Task<Void, Never>?

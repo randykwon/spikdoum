@@ -1884,9 +1884,9 @@ struct TranslationView: View {
                             }
                         }
                         ScrollView(.vertical, showsIndicators: true) {
-                            if model.followLive && !model.translationSource.isEmpty {
+                            if pinnedEntry == nil && model.followLive && !model.translationSource.isEmpty {
                                 translationPair(source: model.translationSource, translated: model.liveTranslation.isEmpty ? "번역 중…" : model.liveTranslation, latest: true)
-                            } else if model.followLive, let preview = model.translationPreview {
+                            } else if pinnedEntry == nil, model.followLive, let preview = model.translationPreview {
                                 translationPair(source: preview.source, translated: preview.translated, latest: true)
                             } else if let pinnedEntry {
                                 VStack(alignment: .leading, spacing: 4) {
@@ -1907,7 +1907,8 @@ struct TranslationView: View {
                                     .background(Color.purple.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
                             }
                         }
-                        .frame(height: 172)
+                        .id(pinnedEntry?.id)
+                        .frame(height: min(300, max(172, model.panelTypography.translation * 8 + 32)))
                     }
                     .transaction { $0.animation = nil }
                     if !historyEntries.isEmpty {
@@ -1981,8 +1982,8 @@ struct TranslationView: View {
                 }
                 if latest { Text("최신 번역").font(.caption.bold()) }
             }
-            Text(displaySource).font(.caption).foregroundStyle(latest ? Color.white.opacity(0.85) : Color.secondary).textSelection(.enabled)
-            Text(translated).font(.system(size: model.panelTypography.translation, weight: .medium)).lineSpacing(5).textSelection(.enabled)
+            TranslationReadingText(text: translated, size: model.panelTypography.translation, weight: latest ? .semibold : .medium)
+            Text(displaySource).font(.caption).foregroundStyle(latest ? Color.white.opacity(0.85) : Color.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
         }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
             .modifier(RecentCardStyle(color: isMic ? Color.teal : LiveColors.translation, latest: latest))
     }

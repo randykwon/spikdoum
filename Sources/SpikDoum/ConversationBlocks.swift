@@ -13,6 +13,15 @@ struct ConversationBlock: Identifiable {
 }
 
 enum ConversationBlocks {
+    /// Keep the latest complete pair visible while newer speech is still being recognized.
+    static func pinned(_ blocks: [ConversationBlock], count: Int, preferTranslation: Bool) -> [ConversationBlock] {
+        if preferTranslation {
+            let completed = blocks.lazy.reversed().filter { $0.translation != nil }.prefix(count)
+            if !completed.isEmpty { return Array(completed) }
+        }
+        return Array(blocks.suffix(count).reversed())
+    }
+
     /// The displayed original uses exactly the same character range as its translation.
     static func make(_ conversation: Conversation) -> [ConversationBlock] {
         let transcript = conversation.transcript

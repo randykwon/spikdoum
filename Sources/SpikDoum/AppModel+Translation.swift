@@ -89,6 +89,7 @@ extension AppModel {
         let token = UUID()
         translationToken = token
         translating = true
+        translationSourceStart = work.start
         translationSource = source
         translationStatus = simpleFastMode ? "심플 패스트 · \(targetLanguageName) 번역 중" : "새 문장 \(targetLanguageName) 번역 중"
         liveTranslation = ""

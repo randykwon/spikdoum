@@ -393,13 +393,8 @@ struct InterviewLiveSubtitleBoard: View {
                 .frame(width: 2.5)
                 .padding(.vertical, 1.5)
 
-            Text(translated)
-                .font(.system(size: prominent ? feedFont + 0.5 : feedFont, weight: prominent ? .bold : .semibold))
-                .foregroundStyle(.primary)
-                .lineSpacing(max(2.5, feedFont * 0.22))
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            TranslationReadingText(text: translated, size: prominent ? feedFont + 0.5 : feedFont,
+                                   compact: true, weight: prominent ? .bold : .semibold)
 
             if streaming {
                 ProgressView()
