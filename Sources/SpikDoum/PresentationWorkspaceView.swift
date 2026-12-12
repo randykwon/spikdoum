@@ -2605,9 +2605,9 @@ struct PresentationWorkspaceView: View {
                 if let translations = convo.translations, translations.count > 20 {
                     tailConvo.translations = Array(translations.suffix(20))
                 }
-                return Array(ConversationBlocks.make(tailConvo).suffix(3).reversed())
+                return Array(ConversationBlocks.make(tailConvo).suffix(12).reversed())
             }
-            return Array(ConversationBlocks.make(convo).suffix(3).reversed())
+            return Array(ConversationBlocks.make(convo).suffix(12).reversed())
         }()
         let effectiveLiveHeight: CGFloat = max(
             CGFloat(liveCaptionSlotHeight),
@@ -2615,7 +2615,7 @@ struct PresentationWorkspaceView: View {
         )
         let latestTextSize: CGFloat = max(12, min(32, CGFloat(model.sttAppearance.fontSize)))
         let olderTextSize: CGFloat = max(11, latestTextSize - 3)
-        let translationTextSize: CGFloat = max(11, latestTextSize - 2)
+        let translationTextSize: CGFloat = max(12, CGFloat(model.panelTypography.translation))
 
         return VStack(alignment: .leading, spacing: liveCaptionCollapsed ? 0 : 6) {
             if liveCaptionCollapsed {
@@ -2743,15 +2743,13 @@ struct PresentationWorkspaceView: View {
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                         .fixedSize(horizontal: false, vertical: true)
                                     if let translated = block.translation?.translated, !translated.isEmpty {
-                                        Text("→ \(translated)")
-                                            .font(.system(size: idx == 0 ? translationTextSize : max(11, translationTextSize - 2)))
-                                            .foregroundStyle(.teal)
-                                            .multilineTextAlignment(.leading)
-                                            .lineLimit(nil)
-                                            .lineSpacing(2)
-                                            .textSelection(.enabled)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                            .fixedSize(horizontal: false, vertical: true)
+                                        TranslationReadingText(
+                                            text: translated,
+                                            size: idx == 0 ? translationTextSize : max(12, translationTextSize - 2),
+                                            compact: false
+                                        )
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(.top, 4)
                                     }
                                 }
                                 .padding(8)
@@ -2759,10 +2757,11 @@ struct PresentationWorkspaceView: View {
                                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.secondary.opacity(idx == 0 ? 0.24 : 0.14), lineWidth: 0.8))
                             }
                         }
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
                     }
                 }
             }
-            .frame(height: 146)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .transaction { $0.animation = nil }
 
             // Drag handle to resize the live STT slot height
@@ -2788,6 +2787,7 @@ struct PresentationWorkspaceView: View {
             .help("위아래로 드래그하여 실시간 STT 자막 창 높이를 조절합니다")
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: liveCaptionCollapsed ? nil : .infinity, alignment: .topLeading)
     }
 
     private var checklistSection: some View {
