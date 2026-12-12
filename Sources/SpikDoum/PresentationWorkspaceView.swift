@@ -15,6 +15,9 @@ struct PresentationWorkspaceView: View {
     @State private var phraseSearch = ""
     @State private var copiedPhraseID: UUID? = nil
     @State private var qaCompanionMode: QACompanionMode = .liveCoach
+    @State private var readingCaptions: [ConversationBlock] = []
+    @State private var captionConversationID: UUID?
+    @State private var holdCaptionList = false
     @State private var liveCaptionDragStart: Double? = nil
     @State private var focusedCueBlockID: String? = nil
     @State private var showingCardReadabilityPopover = false
@@ -2651,7 +2654,7 @@ struct PresentationWorkspaceView: View {
     }
 
     private var liveSelfCaptionCard: some View {
-        let latestBlocks = model.presentationRenderCache.recentCaptions(for: model.displayConversation)
+        let latestBlocks = captionConversationID == model.displayConversation?.id ? readingCaptions : []
         let effectiveLiveHeight: CGFloat = max(
             CGFloat(liveCaptionSlotHeight),
             min(200, CGFloat(model.sttAppearance.latestFontSize) * 3.6 + 38)
@@ -2759,6 +2762,19 @@ struct PresentationWorkspaceView: View {
                 idlePlaceholder: model.listening ? "음성 대기 중… 한 문장이 온전히 여기에 고정 표시됩니다." : "발표를 시작하면 실시간 STT 자막이 흔들림 없이 표시됩니다."
             )
 
+            HStack {
+                Text("최근 원문 · 번역").font(.caption.bold())
+                Spacer()
+                Button(holdCaptionList ? "최신 보기" : "읽기 고정") {
+                    holdCaptionList.toggle()
+                    if !holdCaptionList {
+                        readingCaptions = model.presentationRenderCache.recentCaptions(for: model.displayConversation)
+                    }
+                }
+                .controlSize(.small)
+                .disabled(latestBlocks.isEmpty)
+            }
+
             Group {
                 if latestBlocks.isEmpty {
                     Text("발화가 완료되면 최근 원문과 역번역이 이 고정 영역에 표시됩니다.")
@@ -2776,15 +2792,17 @@ struct PresentationWorkspaceView: View {
                                     .replacingOccurrences(of: "[Mac 재생음]", with: "")
                                     .trimmingCharacters(in: .whitespacesAndNewlines)
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text(cleanText)
-                                        .font(.system(size: idx == 0 ? latestTextSize : olderTextSize, weight: idx == 0 ? .semibold : .regular))
-                                        .foregroundStyle(idx == 0 ? .primary : .secondary)
-                                        .multilineTextAlignment(.leading)
-                                        .lineLimit(nil)
-                                        .lineSpacing(3)
-                                        .textSelection(.enabled)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .fixedSize(horizontal: false, vertical: true)
+                                    if !TranslationReading.repeatsSource(cleanText, translation: block.translation?.translated) {
+                                        Text(cleanText)
+                                            .font(.system(size: idx == 0 ? latestTextSize : olderTextSize, weight: idx == 0 ? .semibold : .regular))
+                                            .foregroundStyle(idx == 0 ? .primary : .secondary)
+                                            .multilineTextAlignment(.leading)
+                                            .lineLimit(nil)
+                                            .lineSpacing(3)
+                                            .textSelection(.enabled)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
                                     if let translated = block.translation?.translated, !translated.isEmpty {
                                         TranslationReadingText(
                                             text: translated,
@@ -2831,6 +2849,20 @@ struct PresentationWorkspaceView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: liveCaptionCollapsed ? nil : .infinity, alignment: .topLeading)
+        .task(id: model.displayConversation?.id) {
+            let id = model.displayConversation?.id
+            captionConversationID = id
+            holdCaptionList = false
+            repeat {
+                guard !Task.isCancelled, model.displayConversation?.id == id else { return }
+                if !holdCaptionList {
+                    readingCaptions = model.presentationRenderCache.recentCaptions(for: model.displayConversation)
+                }
+                do {
+                    try await Task.sleep(for: .milliseconds(readingCaptions.isEmpty ? 400 : 6000))
+                } catch { return }
+            } while !Task.isCancelled
+        }
     }
 
     private var checklistSection: some View {

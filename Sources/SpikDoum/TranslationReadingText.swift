@@ -2,6 +2,11 @@ import SwiftUI
 import NaturalLanguage
 
 enum TranslationReading {
+    static func repeatsSource(_ source: String, translation: String?) -> Bool {
+        guard let translation, !translation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        return source.split(whereSeparator: { $0.isWhitespace }) == translation.split(whereSeparator: { $0.isWhitespace })
+    }
+
     /// Display-only breaks keep source offsets, copy and export independent of the layout.
     static func formatted(_ text: String) -> String {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
