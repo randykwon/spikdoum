@@ -2283,7 +2283,8 @@ struct PresentationWorkspaceView: View {
                     Spacer(minLength: 0)
                 }
                 .padding(.top, 6)
-                .frame(width: 36, maxHeight: .infinity)
+                .frame(width: 36)
+                .frame(maxHeight: .infinity)
 
                 if accessoryOpen {
                     Rectangle()
