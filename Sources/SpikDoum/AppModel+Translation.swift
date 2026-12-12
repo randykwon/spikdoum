@@ -295,14 +295,12 @@ extension AppModel {
         guard sourceCode != targetCode, !preparingTranslation else { return }
         let source = Locale.Language(identifier: sourceCode)
         let target = Locale.Language(identifier: targetCode)
-        if translationConfiguration?.source == source && translationConfiguration?.target == target {
-            translationConfiguration?.invalidate()
+        if #available(macOS 26.4, *) {
+            // This button explicitly downloads the traditional model. The high-fidelity
+            // model can already be installed while low-latency remains only supported.
+            translationConfiguration = TranslationSession.Configuration(source: source, target: target, preferredStrategy: .lowLatency)
         } else {
-            if #available(macOS 26.4, *) {
-                translationConfiguration = TranslationSession.Configuration(source: source, target: target, preferredStrategy: .highFidelity)
-            } else {
-                translationConfiguration = TranslationSession.Configuration(source: source, target: target)
-            }
+            translationConfiguration = TranslationSession.Configuration(source: source, target: target)
         }
     }
     func prepareTranslation(using session: TranslationSession) async {
