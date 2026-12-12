@@ -886,6 +886,7 @@ final class AppModel: ObservableObject {
     var translationToken = UUID()
     let appleTranslator = AppleSentenceTranslator()
     @Published var missingTranslationPair: (source: String, target: String)?
+    var requestedLowLatencyPairs: Set<String> = []
     var debounce: Task<Void, Never>?
     var responseToken = UUID()
     var languages: [(String, String)] {
@@ -1042,6 +1043,11 @@ final class AppModel: ObservableObject {
         }
         Task { [weak self] in
             await self?.appleSpeechAssets.refreshStatuses(extraLocale: initialLang)
+        }
+        if settings.translation == .apple {
+            let source = sourceLanguageSpec?.translationCode ?? detectedSTTLanguage?.translationCode ?? "en"
+            let target = targetLanguageSpec.translationCode
+            if source != target { requestLowLatencyModelIfNeeded(sourceCode: source, targetCode: target) }
         }
     }
 

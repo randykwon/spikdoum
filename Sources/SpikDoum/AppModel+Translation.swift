@@ -34,7 +34,7 @@ extension AppModel {
             translationRetryAfter = .distantPast
             missingTranslationPair = nil
         }
-        if Date() < translationRetryAfter || preparingTranslation { return }
+        if Date() < translationRetryAfter { return }
         if translationRetryCount >= 3 {
             // Cooldown elapsed: reset retry count so automatic translation resumes instead of staying dead permanently.
             translationRetryCount = 0
@@ -85,6 +85,9 @@ extension AppModel {
         let effectiveTarget = mic && detectedSpec?.translationCode == targetSpec.translationCode ? (partner ?? targetSpec) : targetSpec
         let sourceCode = detectedSpec?.translationCode ?? "en"
         let targetCode = effectiveTarget.translationCode
+        if settings.translation == .apple, sourceCode != targetCode {
+            requestLowLatencyModelIfNeeded(sourceCode: sourceCode, targetCode: targetCode)
+        }
         missingTranslationPair = nil
         let token = UUID()
         translationToken = token
@@ -284,9 +287,35 @@ extension AppModel {
         let sourceCode = sourceLanguageSpec?.translationCode ?? detectedSTTLanguage?.translationCode ?? "en"
         let targetCode = targetLanguageSpec.translationCode
         guard sourceCode != targetCode else { return }
+        requestLowLatencyModelIfNeeded(sourceCode: sourceCode, targetCode: targetCode)
         Task { [weak self] in
             guard let self else { return }
             _ = try? await self.appleTranslator.translate("OK", sourceCode: sourceCode, targetCode: targetCode)
+        }
+    }
+    func requestLowLatencyModelIfNeeded(sourceCode: String, targetCode: String) {
+        guard settings.translation == .apple, sourceCode != targetCode else { return }
+        let key = "\(sourceCode)->\(targetCode)"
+        guard requestedLowLatencyPairs.insert(key).inserted else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            let source = Locale.Language(identifier: sourceCode)
+            let target = Locale.Language(identifier: targetCode)
+            let availability: LanguageAvailability
+            if #available(macOS 26.4, *) {
+                availability = LanguageAvailability(preferredStrategy: .lowLatency)
+            } else {
+                availability = LanguageAvailability()
+            }
+            guard await availability.status(from: source, to: target) == .supported else { return }
+            guard self.settings.translation == .apple else { return }
+            if #available(macOS 26.4, *) {
+                self.translationConfiguration = TranslationSession.Configuration(
+                    source: source, target: target, preferredStrategy: .lowLatency)
+            } else {
+                self.translationConfiguration = TranslationSession.Configuration(source: source, target: target)
+            }
+            self.translationStatus = "저지연 번역 언어 설치 요청 중"
         }
     }
     func prepareTranslationLanguages() {
@@ -308,10 +337,27 @@ extension AppModel {
         defer { preparingTranslation = false }
         do {
             try await session.prepareTranslation()
-            translationError = nil
-            appleTranslator.reset()
-            missingTranslationPair = nil
-            translateLatest()
+            let source = session.sourceLanguage
+            let target = session.targetLanguage
+            if let source, let target {
+                let availability: LanguageAvailability
+                if #available(macOS 26.4, *) {
+                    availability = LanguageAvailability(preferredStrategy: .lowLatency)
+                } else {
+                    availability = LanguageAvailability()
+                }
+                if await availability.status(from: source, to: target) == .installed {
+                    translationStatus = "저지연 번역 언어 준비 완료"
+                    translationError = nil
+                    appleTranslator.reset()
+                    missingTranslationPair = nil
+                    translationRetryAfter = .distantPast
+                    preparingTranslation = false
+                    translateLatest(automatic: true)
+                } else {
+                    translationStatus = "저지연 번역 언어 다운로드 대기 중"
+                }
+            }
         } catch {
             translationError = "번역 언어 준비 실패: \(error.localizedDescription). ‘번역 언어 준비’를 눌러 다시 시도하세요."
         }
