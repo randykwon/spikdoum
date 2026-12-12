@@ -22,13 +22,19 @@
 
 ### 🎙️ 다국어 음성 인식 (STT)
 - **언어 자동 인식 & 12개 언어 지정**: **자동 인식**과 12개 지정 언어(영어·한국어·일본어·중국어 간체/번체·스페인어·프랑스어·독일어·포르투갈어·이탈리아어·러시아어·베트남어)를 **듣기 전은 물론 실시간 듣기 중에도 즉시 전환**할 수 있습니다.
-- **3가지 STT 엔진 독립 선택**:
+- **4가지 STT 엔진 독립 선택**:
   - **앱 내 자체 Whisper 서버 (`whisper.cpp` Metal GPU)**: 무음 경계 / 최대 3초 청킹으로 완전 로컬 추론. 검증된 **9종 Whisper 모델**(`Tiny` ~ `Large v3 Turbo Q5/Q8` ~ `Large v3 Q5`) 원클릭 다운로드 및 **로컬 `.bin` 모델 직접 추가** 지원.
   - **Apple 음성 인식**: 세션 자동 갱신·일시 오류 복구 및 로컬 CAMPPlus 화자 분리(`SpeakerWorker`) 지원.
+  - **Parakeet TDT v3**: 영어·유럽어를 위한 로컬 음성 인식.
   - **Deepgram Nova-3**: 다국어 스트리밍 STT 및 `v1` 화자 구분.
 - **상황별 오디오 수집 & 추천 프리셋**:
   - **대면 대화(마이크만)**, **유튜브/Mac 소리 전용**(ScreenCaptureKit), **Google Meet**(Chrome/Safari/Edge/Firefox + 마이크), **Zoom**(Zoom 앱 + 마이크).
   - 저장된 블루투스/USB 마이크 연결이 끊겨 있으면 듣기 시작 시 자동으로 시스템 기본 입력 마이크로 폴백합니다.
+
+### 면접·발표와 지식은행
+- 면접 모드에서 이력서, 예상 답변, STAR 스토리를 연결하고 발표 모드에서 PPTX 노트와 큐카드, 발표 시간을 관리할 수 있습니다.
+- 지식은행은 파일당 최대 100 MiB까지 백그라운드에서 가져옵니다. 취소하면 이미 추가한 문서는 유지됩니다.
+- 대화 저장 실패 시 자동으로 재시도합니다. 완전 삭제 시 읽을 수 없는 백업이 있으면 삭제를 중단하며 녹음이나 캡처 폴더가 남으면 별도로 재시도할 수 있습니다.
 
 ### 🌐 실시간 번역 & 다국어 UI
 - **앱 UI 다국어 즉시 전환**: 재시작 없이 `시스템 기본 / 한국어 / English / 日本語 / 简体中文`으로 UI 언어를 바로 변경할 수 있습니다.
@@ -139,12 +145,18 @@ open dist/SpikDoum.app
 swift test
 ```
 
-STT 정책, 번역 묶음·언어 전환 재번역, Whisper 노이즈 정리, CJK 토큰 예산, 2개 언어 코치 파싱, 2D 패널 배치 저장, 오디오 라우팅·마이크 중단 감지 및 RMS 유틸리티, 대화 저장·손상 백업·검색·다시 재생·내보내기, 발표 표현 사전·큐카드 가독성·실시간 언급 추적·단어별 발화 밑줄·그래픽 발표 플로우·라인별 빠른 수정 및 로컬 LLM 추천문구·자동 질문 감지·PPT 노트 양방향 반영, 검증된 모델 카탈로그 및 로컬 모델 비동기 추가까지 **총 169개 단위 테스트**를 실행합니다.
+STT 정책, 번역 묶음·언어 전환 재번역, Whisper 노이즈 정리, CJK 토큰 예산, 2개 언어 코치 파싱, 2D 패널 배치 저장, 오디오 라우팅·마이크 중단 감지 및 RMS 유틸리티, 대화 저장·손상 백업·검색·다시 재생·내보내기, 발표 표현 사전·큐카드 가독성·실시간 언급 추적·단어별 발화 밑줄·그래픽 발표 플로우·라인별 빠른 수정 및 로컬 LLM 추천문구·자동 질문 감지·PPT 노트 양방향 반영, 검증된 모델 카탈로그 및 로컬 모델 비동기 추가까지 단위 테스트를 실행합니다.
 
 실제 모델 다운로드·추론 통합 테스트:
 
 ```zsh
 SPIKDOUM_MANAGED_E2E=1 swift test --filter managedRuntimeDownloadsTranscribesTranslatesAndRestarts
+```
+
+GitHub Actions는 푸시와 PR에서 macOS 빌드와 기본 테스트를 실행합니다. 아래 PowerPoint 테스트는 발표자 노트가 있는 테스트 자료를 PowerPoint에서 열어둔 상태에서만 실행하세요. 실제 슬라이드 쇼를 제어합니다.
+
+```zsh
+SPIKDOUM_PPT_E2E=1 swift test --filter powerPointLiveEndToEndSlideShowControl
 ```
 
 ---
@@ -155,7 +167,7 @@ SPIKDOUM_MANAGED_E2E=1 swift test --filter managedRuntimeDownloadsTranscribesTra
 .
 ├── Package.swift                 # SwiftPM 패키지 정의 (macOS 26, SpikDoum + SpikDoumTests)
 ├── Sources/SpikDoum/             # SwiftUI UI, 오디오 수집, STT, 번역, 코칭, 다시 재생
-├── Tests/SpikDoumTests/          # 169개 Swift Testing 단위 테스트
+├── Tests/SpikDoumTests/          # Swift Testing 단위 테스트
 ├── Resources/                    # Info.plist, AppIcon.icns/.png, ManagedRuntimeNotice.md
 ├── worker/                       # Python sherpa-onnx 화자 분리 워커
 └── scripts/                      # 앱 빌드, 코드 서명, 네이티브 런타임, 워커, DMG 스크립트

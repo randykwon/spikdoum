@@ -22,13 +22,19 @@
 
 ### 🎙️ Speech Recognition (STT)
 - **Auto-Detect or Specific Language (12 Languages)**: Switch seamlessly between **Auto-Detect** and 12 languages (`en-US`, `ko-KR`, `ja-JP`, `zh-CN`, `zh-TW`, `es-ES`, `fr-FR`, `de-DE`, `pt-BR`, `it-IT`, `ru-RU`, `vi-VN`)—even **while live listening is active**.
-- **3 Independent STT Engines**:
+- **4 Independent STT Engines**:
   - **Bundled Managed Whisper (`whisper.cpp` Metal GPU)**: Runs 100% locally with silence-boundary / 3s chunking and 9 verified downloadable models (`Tiny` → `Large v3 Turbo Q5/Q8` → `Large v3 Q5`), plus custom local `.bin` model import.
   - **Apple Speech Recognition**: On-device/Apple speech with resilient session rotation, transient error recovery, and local CAMPPlus speaker diarization (`SpeakerWorker`).
+  - **Parakeet TDT v3**: Local recognition for English and European languages.
   - **Deepgram Nova-3**: Streaming multilingual STT with `v1` diarization.
 - **Flexible Audio Capture & Presets**:
   - **In-Person (Mic only)**, **YouTube / Mac Audio Only** (ScreenCaptureKit), **Google Meet** (Chrome / Safari / Edge / Firefox + Mic), and **Zoom** (Zoom App + Mic).
   - Automatic fallback to the system default microphone if a previously saved Bluetooth/USB mic is disconnected.
+
+### Interview, presentation and Knowledge Bank
+- Link a resume, prepared answers and STAR stories to an interview. Manage PPTX notes, cue cards and timing in presentation mode.
+- Knowledge Bank imports run in the background with a 100 MiB limit per file. Cancelling preserves completed imports.
+- Failed conversation saves retry automatically. Unreadable backups block permanent deletion. Remaining recording and screenshot folders can be retried separately.
 
 ### 🌐 Real-Time Translation & Multilingual UI
 - **Live UI Localization**: Instant in-app UI language switching (`System Default`, `한국어`, `English`, `日本語`, `简体中文`) with no restart required.
@@ -138,12 +144,18 @@ open dist/SpikDoum.app
 swift test
 ```
 
-Runs **169 unit tests** covering STT policies, translation batching/re-translation, Whisper noise cleanup, CJK token budgeting, bilingual coach parsing, 2D panel dock persistence, conversation storage/corruption backup/replay/export, audio routing/mic stall recovery & RMS utilities, presentation dictionary/cue-card readability/speech coverage/word-level spoken underlines/visual flow map/line-by-line quick edit & Local LLM phrase suggestions/question detection/PPT notes write-back, and verified model catalog integrity.
+Runs unit tests covering STT policies, translation batching/re-translation, Whisper noise cleanup, CJK token budgeting, bilingual coach parsing, 2D panel dock persistence, conversation storage/corruption backup/replay/export, audio routing/mic stall recovery & RMS utilities, presentation dictionary/cue-card readability/speech coverage/word-level spoken underlines/visual flow map/line-by-line quick edit & Local LLM phrase suggestions/question detection/PPT notes write-back, and verified model catalog integrity.
 
 Optional full end-to-end managed model test (downloads & runs real Whisper + Qwen inference):
 
 ```zsh
 SPIKDOUM_MANAGED_E2E=1 swift test --filter managedRuntimeDownloadsTranscribesTranslatesAndRestarts
+```
+
+GitHub Actions builds and runs the default suite on macOS for pushes and pull requests. The following optional test controls a live PowerPoint slide show. Open a test deck with speaker notes first.
+
+```zsh
+SPIKDOUM_PPT_E2E=1 swift test --filter powerPointLiveEndToEndSlideShowControl
 ```
 
 ---
@@ -154,7 +166,7 @@ SPIKDOUM_MANAGED_E2E=1 swift test --filter managedRuntimeDownloadsTranscribesTra
 .
 ├── Package.swift                 # SwiftPM manifest (macOS 26, SpikDoum + SpikDoumTests)
 ├── Sources/SpikDoum/             # SwiftUI app, audio capture, STT, translation, coaching, replay
-├── Tests/SpikDoumTests/          # 169 Swift Testing unit tests
+├── Tests/SpikDoumTests/          # Swift Testing unit tests
 ├── Resources/                    # Info.plist, AppIcon.icns/.png, ManagedRuntimeNotice.md
 ├── worker/                       # Python sherpa-onnx speaker diarization worker
 └── scripts/                      # Build, signing, runtime, worker, and DMG scripts
