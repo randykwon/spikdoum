@@ -658,9 +658,7 @@ extension AppModel {
                     guard archived != nil else { presentationError = knowledgeBank.lastError; return }
                 }
                 presetNotice = "PPTX 슬라이드 \(slides.count)장 불러옴 (발표자 노트 \(notesCount)장 포함)\(archiveToKnowledgeBank ? " · 지식은행에 자동 보관됨" : " · 지식은행에서 재활용됨") · 맞춤 체크리스트를 생성합니다."
-                Task { [weak self] in
-                    await self?.recommendPresentationAids()
-                }
+                await recommendPresentationAids()
             } catch {
                 presentationError = error.localizedDescription
             }

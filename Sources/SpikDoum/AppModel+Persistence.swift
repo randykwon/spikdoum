@@ -9,7 +9,8 @@ extension AppModel {
         guard !suspendPersistenceAfterLoadFailure else { return }
         saveRevision += 1
         hasUnsavedChanges = true
-        enqueueSave(after: .milliseconds(2500))
+        // Keep the existing deadline even during continuous transcription.
+        if persistenceTask == nil { enqueueSave(after: .milliseconds(2500)) }
     }
 
     private func enqueueSave(after delay: Duration) {

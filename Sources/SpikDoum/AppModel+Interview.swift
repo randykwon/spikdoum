@@ -109,8 +109,8 @@ extension AppModel {
                     session.resumeSummary = String(text.prefix(4000))
                 }
                 let archived = await registerFileInKnowledgeBank(from: url, preferredCategory: .resume, autoLink: true)
-                    guard selectedID == target else { return }
-                    guard archived != nil else { interviewError = knowledgeBank.lastError; return }
+                guard selectedID == target else { return }
+                guard archived != nil else { interviewError = knowledgeBank.lastError; return }
                 interviewError = nil
                 presetNotice = "‘\(url.lastPathComponent)’에서 이력·경력 요약을 불러오고 지식은행에 자동 보관했습니다."
             } catch {

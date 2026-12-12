@@ -133,6 +133,7 @@ struct KnowledgeBankView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: 820, idealWidth: 940, minHeight: 540, idealHeight: 640)
+        .onDisappear { importTask?.cancel() }
         .onAppear {
             if selectedDocID == nil {
                 selectedDocID = bank.documents.first?.id
@@ -206,6 +207,7 @@ struct KnowledgeBankView: View {
             Spacer()
 
             Button {
+                guard importTask == nil else { return }
                 startImport(model.pickKnowledgeFiles())
             } label: {
                 Label("파일 추가", systemImage: "doc.badge.plus")
@@ -638,7 +640,7 @@ struct KnowledgeBankView: View {
                     if editingText {
                         Button("취소") {
                             draftBodyText = bank.readText(for: doc.id) ?? ""
-                            if bank.lastError == nil { editingText = false }
+                            editingText = false
                         }
                         .controlSize(.mini)
                         .buttonStyle(.bordered)
@@ -701,7 +703,8 @@ struct KnowledgeBankView: View {
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                 Button {
-                    startImport(model.pickKnowledgeFiles())
+                    guard importTask == nil else { return }
+                startImport(model.pickKnowledgeFiles())
                 } label: {
                     Label("첫 파일 추가하기", systemImage: "doc.badge.plus")
                 }
