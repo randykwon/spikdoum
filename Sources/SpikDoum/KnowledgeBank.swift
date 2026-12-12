@@ -414,12 +414,21 @@ final class KnowledgeBankStore: ObservableObject {
         }
         let worker = Task.detached(priority: .userInitiated) {
             let limit = 100 * 1024 * 1024
-            let info = try sourceURL.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
-            guard info.isRegularFile == true, let size = info.fileSize, size <= limit else {
-                throw CloudFailure(message: "100 MB 이하의 일반 파일을 선택하세요.")
+            let sizeError = CloudFailure(message: "100 MiB 이하의 일반 파일을 선택하세요.")
+            let attributes = try FileManager.default.attributesOfItem(atPath: sourceURL.path)
+            guard attributes[.type] as? FileAttributeType == .typeRegular,
+                  let size = attributes[.size] as? NSNumber, size.int64Value <= Int64(limit) else {
+                throw sizeError
             }
             try Task.checkCancellation()
-            let raw = try Data(contentsOf: sourceURL)
+            let handle = try FileHandle(forReadingFrom: sourceURL)
+            defer { try? handle.close() }
+            var raw = Data()
+            while let chunk = try handle.read(upToCount: 1024 * 1024), !chunk.isEmpty {
+                try Task.checkCancellation()
+                guard raw.count + chunk.count <= limit else { throw sizeError }
+                raw.append(chunk)
+            }
             let hash = KnowledgeBankExtractor.sha256Hex(of: raw)
             try raw.write(to: destFileURL, options: .atomic)
             try Task.checkCancellation()
