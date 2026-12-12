@@ -1127,3 +1127,14 @@ import Testing
     )
     #expect(cov3[cards1[1].id]?.isCardMentioned == true)
 }
+
+@MainActor @Test func focusedCueReaderSplitsSpokenSentencesAndPairsHints() {
+    let blocks = [
+        CueCardDisplayBlock(id: "ko", kind: .cuePoint(numberBadge: nil, leadLabel: nil, text: "시작합니다.", language: .korean), sourceLineIndex: 0),
+        CueCardDisplayBlock(id: "en", kind: .cuePoint(numberBadge: nil, leadLabel: nil, text: "Welcome everyone. Let us begin.", language: .english), sourceLineIndex: 1)
+    ]
+    let lines = FocusedCueReader.sentences(blocks, filter: .english)
+    #expect(lines.map(\.text) == ["Welcome everyone.", "Let us begin."])
+    #expect(lines.allSatisfy { $0.hint == "시작합니다." && $0.blockID == "en" })
+    #expect(FocusedCueReader.sentences([blocks[1]], filter: .all).first?.hint == nil)
+}

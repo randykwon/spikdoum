@@ -1210,7 +1210,6 @@ struct PresentationWorkspaceView: View {
                     }
                     return nil
                 }()
-                let activeCueIdx = activeCueID.flatMap { cuePointIDs.firstIndex(of: $0) }
                 let spacing = cueCardSpacingMode
 
                 VStack(alignment: .leading, spacing: 0) {
@@ -1369,35 +1368,9 @@ struct PresentationWorkspaceView: View {
                                     .foregroundStyle(cueCardFocusMode ? .white : .secondary)
                             }
                             .buttonStyle(.plain)
-                            .help("읽기 포커스 모드: 현재 말할 문장을 강조하고 나머지 문장을 은은하게 흐립니다 (문장을 클릭해 이동)")
+                            .help("지금 문장과 다음 문장 보기 · 스페이스로 다음, ↑로 이전")
 
-                            if cueCardFocusMode && cuePointIDs.count > 1 {
-                                Button {
-                                    let idx = activeCueIdx ?? 0
-                                    let prev = max(0, idx - 1)
-                                    focusedCueBlockID = cuePointIDs[prev]
-                                } label: {
-                                    Image(systemName: "chevron.up")
-                                        .font(.caption2.bold())
-                                        .frame(width: 20, height: 20)
-                                }
-                                .buttonStyle(.plain)
-                                .disabled((activeCueIdx ?? 0) <= 0)
-                                .help("이전 문장으로 포커스 이동")
 
-                                Button {
-                                    let idx = activeCueIdx ?? 0
-                                    let next = min(cuePointIDs.count - 1, idx + 1)
-                                    focusedCueBlockID = cuePointIDs[next]
-                                } label: {
-                                    Image(systemName: "chevron.down")
-                                        .font(.caption2.bold())
-                                        .frame(width: 20, height: 20)
-                                }
-                                .buttonStyle(.plain)
-                                .disabled((activeCueIdx ?? 0) >= cuePointIDs.count - 1)
-                                .help("다음 문장으로 포커스 이동")
-                            }
                         }
 
                         // Readability Settings Popover (Spacing + Highlight + Speech Tracking + Font Slider)
@@ -1468,7 +1441,7 @@ struct PresentationWorkspaceView: View {
                                     .controlSize(.small)
                                     .font(.caption)
 
-                                Toggle("읽기 포커스 모드 (선택 문장 강조)", isOn: $cueCardFocusMode)
+                                Toggle("지금 문장 + 다음 문장 보기", isOn: $cueCardFocusMode)
                                     .toggleStyle(.switch)
                                     .controlSize(.small)
                                     .font(.caption)
@@ -1608,6 +1581,13 @@ struct PresentationWorkspaceView: View {
                             .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
                             .layoutPriority(1)
                             .transaction { $0.animation = nil }
+                        } else if cueCardFocusMode && !cuePointIDs.isEmpty {
+                            let spokenFilter: CueCardLanguageFilter = formatted.isBilingual && effectiveFilter == .all
+                                ? ((model.sourceLanguageSpec?.code ?? model.lastFixedLanguage).hasPrefix("ko") ? .korean : .english)
+                                : effectiveFilter
+                            FocusedCueReader(content: formatted, filter: spokenFilter, coverage: coverage,
+                                             fontSize: CGFloat(session.cueCardFontSize))
+                                .id("\(card.id)-\(spokenFilter.rawValue)")
                         } else {
                     // Scrollable Card Body with Comfortable Measure (clean card-unit coverage without per-line noise)
                     ScrollViewReader { bodyProxy in
