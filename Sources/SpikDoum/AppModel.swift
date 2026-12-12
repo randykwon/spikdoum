@@ -664,8 +664,8 @@ final class AppModel: ObservableObject {
         translationRetryCount = 0
         translationRetryAfter = .distantPast
         translationError = nil
-        nativeTranslationSessions.removeAll()
-        unavailableAppleTranslationPairs.removeAll()
+        appleTranslator.reset()
+        missingTranslationPair = nil
         if !(current?.transcript.isEmpty ?? true) {
             translateLatest(automatic: true)
         }
@@ -786,8 +786,8 @@ final class AppModel: ObservableObject {
             language = code
             detectedSTTLanguage = nil
         }
-        nativeTranslationSessions.removeAll()
-        unavailableAppleTranslationPairs.removeAll()
+        appleTranslator.reset()
+        missingTranslationPair = nil
         translationRetryCount = 0
         translationRetryAfter = .distantPast
         translationError = nil
@@ -817,8 +817,8 @@ final class AppModel: ObservableObject {
         translationRetryCount = 0
         translationRetryAfter = .distantPast
         translationError = nil
-        nativeTranslationSessions.removeAll()
-        unavailableAppleTranslationPairs.removeAll()
+        appleTranslator.reset()
+        missingTranslationPair = nil
         if !(current?.transcript.isEmpty ?? true) {
             translateLatest(automatic: false)
         }
@@ -826,8 +826,8 @@ final class AppModel: ObservableObject {
     @Published var targetLanguage = UserDefaults.standard.string(forKey: "targetLanguage") ?? "ko-KR" {
         didSet {
             UserDefaults.standard.set(targetLanguage, forKey: "targetLanguage")
-            nativeTranslationSessions.removeAll()
-            unavailableAppleTranslationPairs.removeAll()
+            appleTranslator.reset()
+            missingTranslationPair = nil
         }
     }
     var targetLanguageSpec: SupportedLanguage {
@@ -883,8 +883,8 @@ final class AppModel: ObservableObject {
     var translationRetryCount = 0
     var translationRetryAfter = Date.distantPast
     var translationToken = UUID()
-    var nativeTranslationSessions: [String: TranslationSession] = [:]
-    var unavailableAppleTranslationPairs: Set<String> = []
+    let appleTranslator = AppleSentenceTranslator()
+    @Published var missingTranslationPair: (source: String, target: String)?
     var debounce: Task<Void, Never>?
     var responseToken = UUID()
     var languages: [(String, String)] {

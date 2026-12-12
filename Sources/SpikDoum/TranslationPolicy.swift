@@ -11,6 +11,22 @@ struct TranslationWork {
     var prefix: String
 }
 enum TranslationPolicy {
+    static func spokenLanguage(_ text: String, detection: LanguageDetectionResult?,
+                               fixed: SupportedLanguage?, fallback: SupportedLanguage?,
+                               micUsesTarget: Bool, target: SupportedLanguage) -> SupportedLanguage? {
+        // A Korean name inside an English question does not make the whole question Korean.
+        let letters = text.unicodeScalars.filter { CharacterSet.letters.contains($0) }
+        let hangul = letters.filter { (0xAC00...0xD7A3).contains($0.value) }.count
+        let latin = letters.filter { (65...90).contains($0.value) || (97...122).contains($0.value) }.count
+        if detection?.language.shortCode == "ko", hangul > 0, latin >= 12, latin > hangul * 5,
+           let partner = fixed ?? fallback, partner.shortCode == "en" { return partner }
+        if let detection, detection.source == .script, detection.confidence >= 0.85 { return detection.language }
+        if let fixed, !micUsesTarget { return fixed }
+        if latin > 0, text.count < 4, let english = LanguageCatalog.language(for: "en"),
+           (fixed ?? fallback)?.shortCode == "en" { return english }
+        return detection?.language ?? (micUsesTarget ? target : fallback)
+    }
+
     /// Returns the valid leading prefix of translations in a single O(N) pass without sentence tokenization.
     static func retained(transcript: String, entries: [TranslationEntry], targetLanguage: String? = nil) -> (entries: [TranslationEntry], cursor: Int, index: String.Index) {
         var cursor = 0

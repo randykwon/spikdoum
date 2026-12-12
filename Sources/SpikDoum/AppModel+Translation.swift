@@ -32,9 +32,9 @@ extension AppModel {
         if !automatic {
             translationRetryCount = 0
             translationRetryAfter = .distantPast
-            unavailableAppleTranslationPairs.removeAll()
+            missingTranslationPair = nil
         }
-        if Date() < translationRetryAfter { return }
+        if Date() < translationRetryAfter || preparingTranslation { return }
         if translationRetryCount >= 3 {
             // Cooldown elapsed: reset retry count so automatic translation resumes instead of staying dead permanently.
             translationRetryCount = 0
@@ -73,43 +73,19 @@ extension AppModel {
             return
         }
         let cleanedSource = TranslationPolicy.preparedForTranslation(source)
-        let preflightApplePair: String? = {
-            guard settings.translation == .apple, !cleanedSource.isEmpty else { return nil }
-            let targetSpec = targetLanguageSpec
-            let isMicTurn = TranslationPolicy.sourceTag(of: source) == "마이크"
-            let sentenceDetection = LanguageCatalog.detectLanguageDetailed(for: cleanedSource, preferredCodes: autoLanguagePrefs.preferredCodes)
-            let detectedSpec: SupportedLanguage?
-            if isMicTurn {
-                detectedSpec = sentenceDetection?.language ?? (micLanguageMode == .autoOrTarget ? targetSpec : sourceLanguageSpec)
-            } else if language == LanguageCatalog.autoCode {
-                detectedSpec = sentenceDetection?.language ?? detectedSTTLanguage
-            } else if let strong = sentenceDetection, strong.confidence >= 0.85, strong.language.shortCode != sourceLanguageSpec?.shortCode {
-                detectedSpec = strong.language
-            } else {
-                detectedSpec = sourceLanguageSpec
-            }
-            let recentForeignPartner = recentDetectedLanguages.first { $0.translationCode != targetSpec.translationCode }
-            let partnerSpec = sourceLanguageSpec ?? recentForeignPartner ?? detectedSTTLanguage
-            let effectiveTarget: SupportedLanguage
-            if isMicTurn,
-               let detectedSpec,
-               detectedSpec.translationCode == targetSpec.translationCode,
-               let partnerSpec,
-               partnerSpec.translationCode != targetSpec.translationCode {
-                effectiveTarget = partnerSpec
-            } else {
-                effectiveTarget = targetSpec
-            }
-            if let detectedSpec, detectedSpec.translationCode == effectiveTarget.translationCode {
-                return nil
-            }
-            let sourceCode = detectedSpec?.translationCode ?? "en"
-            return "\(sourceCode)->\(effectiveTarget.translationCode)"
-        }()
-        // Prevent continuous UI redraw strobing when an Apple on-device language pack is not installed.
-        if automatic, let pair = preflightApplePair, unavailableAppleTranslationPairs.contains(pair) {
-            return
-        }
+        let targetSpec = targetLanguageSpec
+        let mic = TranslationPolicy.sourceTag(of: source) == "마이크"
+        let detection = LanguageCatalog.detectLanguageDetailed(for: cleanedSource, preferredCodes: autoLanguagePrefs.preferredCodes)
+        let detectedSpec = TranslationPolicy.spokenLanguage(
+            cleanedSource, detection: detection, fixed: sourceLanguageSpec,
+            fallback: detectedSTTLanguage, micUsesTarget: mic && micLanguageMode == .autoOrTarget,
+            target: targetSpec
+        )
+        let partner = sourceLanguageSpec ?? recentDetectedLanguages.first { $0.translationCode != targetSpec.translationCode } ?? detectedSTTLanguage
+        let effectiveTarget = mic && detectedSpec?.translationCode == targetSpec.translationCode ? (partner ?? targetSpec) : targetSpec
+        let sourceCode = detectedSpec?.translationCode ?? "en"
+        let targetCode = effectiveTarget.translationCode
+        missingTranslationPair = nil
         let token = UUID()
         translationToken = token
         translating = true
@@ -149,46 +125,15 @@ extension AppModel {
             }
             do {
                 let started = Date()
-                let targetSpec = self.targetLanguageSpec
-                let isMicTurn = TranslationPolicy.sourceTag(of: source) == "마이크"
                 let translated: String
-                let detectedSourceCode: String?
-                let effectiveTargetCode: String
+                let detectedSourceCode = detectedSpec?.code
+                let effectiveTargetCode = effectiveTarget.code
+                var usedLocalFallback = false
                 if cleanedSource.isEmpty {
                     translated = "…"
-                    detectedSourceCode = nil
-                    effectiveTargetCode = targetSpec.code
+                } else if detectedSpec?.translationCode == targetCode {
+                    translated = cleanedSource
                 } else {
-                    let preferredCodes = self.autoLanguagePrefs.preferredCodes
-                    let sentenceDetection = LanguageCatalog.detectLanguageDetailed(for: cleanedSource, preferredCodes: preferredCodes)
-                    let detectedSpec: SupportedLanguage?
-                    if isMicTurn {
-                        detectedSpec = sentenceDetection?.language ?? (self.micLanguageMode == .autoOrTarget ? targetSpec : self.sourceLanguageSpec)
-                    } else if self.language == LanguageCatalog.autoCode {
-                        detectedSpec = sentenceDetection?.language ?? self.detectedSTTLanguage
-                    } else if let strong = sentenceDetection, strong.confidence >= 0.85, strong.language.shortCode != self.sourceLanguageSpec?.shortCode {
-                        // Even in fixed-language mode, respect unmistakable script switches (e.g. Japanese/Korean spoken in an English call).
-                        detectedSpec = strong.language
-                    } else {
-                        detectedSpec = self.sourceLanguageSpec
-                    }
-                    // Two-way mic translation: if the user speaks in their own target language (e.g. Korean)
-                    // while listening to a foreign-language meeting (e.g. Japanese/English), translate the user's
-                    // microphone turn into the most recently heard foreign partner language.
-                    let recentForeignPartner = self.recentDetectedLanguages.first { $0.translationCode != targetSpec.translationCode }
-                    let partnerSpec = self.sourceLanguageSpec ?? recentForeignPartner ?? self.detectedSTTLanguage
-                    let effectiveTarget: SupportedLanguage
-                    if isMicTurn,
-                       let detectedSpec,
-                       detectedSpec.translationCode == targetSpec.translationCode,
-                       let partnerSpec,
-                       partnerSpec.translationCode != targetSpec.translationCode {
-                        effectiveTarget = partnerSpec
-                    } else {
-                        effectiveTarget = targetSpec
-                    }
-                    detectedSourceCode = detectedSpec?.code
-                    effectiveTargetCode = effectiveTarget.code
                     let sourceShort = detectedSpec?.shortCode ?? LanguageCatalog.whisperLanguageParameter(for: self.language)
                     if self.settings.translation == .managed {
                         translated = try await self.managedModels.translate(
@@ -205,12 +150,24 @@ extension AppModel {
                         translated = try await LocalTranslator(settings: self.settings.localTranslation, key: SecretStore.read("translation-local")).translate(cleanedSource, source: sourceShort, target: effectiveTarget.shortCode)
                     } else if self.settings.translation == .azure {
                         translated = try await AzureTranslator(key: SecretStore.read("azure"), region: self.settings.azureRegion).translate(cleanedSource, target: effectiveTarget.azureCode)
-                    } else if let detectedSpec, detectedSpec.translationCode == effectiveTarget.translationCode {
-                        translated = cleanedSource
                     } else {
-                        let sourceCode = detectedSpec?.translationCode ?? "en"
-                        let targetCode = effectiveTarget.translationCode
-                        translated = try await self.translateWithApple(cleanedSource, sourceCode: sourceCode, targetCode: targetCode)
+                        do {
+                            translated = try await self.appleTranslator.translate(cleanedSource, sourceCode: sourceCode, targetCode: targetCode)
+                        } catch {
+                            guard case TranslationError.notInstalled = error else { throw error }
+                            try Task.checkCancellation()
+                            guard self.translationToken == token else { return }
+                            guard self.managedModels.installed.contains(self.managedModels.selectedTranslation) else {
+                                throw error
+                            }
+                            usedLocalFallback = true
+                            self.translationStatus = "Apple 언어 모델 미설치 · 로컬 모델로 번역 중"
+                            self.startTranslationWatchdog(token: token, timeout: 120)
+                            translated = try await self.managedModels.translate(
+                                cleanedSource, source: sourceShort, target: effectiveTarget.shortCode,
+                                targetName: effectiveTarget.englishName
+                            )
+                        }
                         guard self.translationToken == token, !Task.isCancelled else { return }
                     }
                 }
@@ -240,7 +197,7 @@ extension AppModel {
                 self.translationBatchStartedAt = nil
                 self.translationRetryCount = 0
                 self.translationRetryAfter = .distantPast
-                self.translationStatus = "번역 완료"
+                self.translationStatus = usedLocalFallback ? "로컬 모델로 번역 완료" : "번역 완료"
                 UserDefaults.standard.set("completed", forKey: "translationDiagnostic")
                 self.liveTranslation = ""
                 self.translationSource = ""
@@ -252,19 +209,21 @@ extension AppModel {
                 self.translationSource = ""
                 UserDefaults.standard.set("\(self.language): \(error)", forKey: "translationDiagnostic")
                 if case TranslationError.notInstalled = error {
-                    if let pair = preflightApplePair {
-                        self.unavailableAppleTranslationPairs.insert(pair)
-                    }
-                    let msg = "기기 내 번역 언어가 준비되지 않았습니다. ‘번역 언어 준비’를 누르거나 엔진 설정에서 Azure 번역을 선택해주세요."
-                    if self.translationError != msg { self.translationError = msg }
+                    self.missingTranslationPair = (sourceCode, targetCode)
+                    self.translationError = "\(sourceCode.uppercased()) → \(targetCode.uppercased()) 언어 모델이 필요합니다."
+                    self.retryTranslation()
                 } else {
                     self.translationError = "번역 실패: \(error.localizedDescription)"
                     self.retryTranslation()
                 }
             }
         }
-        translationWatchdog?.cancel()
         let timeout = settings.translation == .managed ? 120 : settings.translation == .local ? min(120, max(5, settings.localTranslation.timeout)) + 3 : 20
+        startTranslationWatchdog(token: token, timeout: timeout)
+    }
+
+    private func startTranslationWatchdog(token: UUID, timeout: TimeInterval) {
+        translationWatchdog?.cancel()
         translationWatchdog = Task { [weak self] in
             try? await Task.sleep(for: .seconds(timeout))
             guard !Task.isCancelled, let self, self.translationToken == token, self.translating else { return }
@@ -278,7 +237,7 @@ extension AppModel {
         }
     }
     func retryTranslation() {
-        nativeTranslationSessions.removeAll()
+        appleTranslator.reset()
         translationRetryCount += 1
         let delay: Double
         if translationRetryCount >= 3 {
@@ -315,50 +274,10 @@ extension AppModel {
             return try await AzureTranslator(key: SecretStore.read("azure"), region: settings.azureRegion).translate(cleaned, target: targetSpec.azureCode)
         case .apple:
             let sourceCode = detected?.translationCode ?? "en"
-            return try await translateWithApple(cleaned, sourceCode: sourceCode, targetCode: targetSpec.translationCode)
+            return try await appleTranslator.translate(cleaned, sourceCode: sourceCode, targetCode: targetSpec.translationCode)
         }
     }
 
-    private func translateWithApple(_ text: String, sourceCode: String, targetCode: String) async throws -> String {
-        let sourceLang = Locale.Language(identifier: sourceCode)
-        let targetLang = Locale.Language(identifier: targetCode)
-        if #available(macOS 26.4, *) {
-            // Prefer lowLatency (lightweight on-device NMT) so live translation stays fast and
-            // does not fail with ModelManagerError Code=1013 under CriticalMemoryPressure.
-            let fastKey = "\(sourceCode)->\(targetCode):low"
-            let fastSession: TranslationSession
-            if let existing = nativeTranslationSessions[fastKey] {
-                fastSession = existing
-            } else {
-                fastSession = TranslationSession(installedSource: sourceLang, target: targetLang, preferredStrategy: .lowLatency)
-                nativeTranslationSessions[fastKey] = fastSession
-            }
-            do {
-                return try await fastSession.translate(text).targetText
-            } catch {
-                nativeTranslationSessions.removeValue(forKey: fastKey)
-                let fallbackKey = "\(sourceCode)->\(targetCode):default"
-                let fallbackSession: TranslationSession
-                if let existing = nativeTranslationSessions[fallbackKey] {
-                    fallbackSession = existing
-                } else {
-                    fallbackSession = TranslationSession(installedSource: sourceLang, target: targetLang)
-                    nativeTranslationSessions[fallbackKey] = fallbackSession
-                }
-                return try await fallbackSession.translate(text).targetText
-            }
-        } else {
-            let cacheKey = "\(sourceCode)->\(targetCode)"
-            let session: TranslationSession
-            if let existing = nativeTranslationSessions[cacheKey] {
-                session = existing
-            } else {
-                session = TranslationSession(installedSource: sourceLang, target: targetLang)
-                nativeTranslationSessions[cacheKey] = session
-            }
-            return try await session.translate(text).targetText
-        }
-    }
     func warmUpTranslationEngine() {
         guard settings.translation == .apple else { return }
         let sourceCode = sourceLanguageSpec?.translationCode ?? detectedSTTLanguage?.translationCode ?? "en"
@@ -366,12 +285,12 @@ extension AppModel {
         guard sourceCode != targetCode else { return }
         Task { [weak self] in
             guard let self else { return }
-            _ = try? await self.translateWithApple("OK", sourceCode: sourceCode, targetCode: targetCode)
+            _ = try? await self.appleTranslator.translate("OK", sourceCode: sourceCode, targetCode: targetCode)
         }
     }
     func prepareTranslationLanguages() {
-        let sourceCode = sourceLanguageSpec?.translationCode ?? detectedSTTLanguage?.translationCode ?? "en"
-        let targetCode = targetLanguageSpec.translationCode
+        let sourceCode = missingTranslationPair?.source ?? sourceLanguageSpec?.translationCode ?? detectedSTTLanguage?.translationCode ?? "en"
+        let targetCode = missingTranslationPair?.target ?? targetLanguageSpec.translationCode
         guard sourceCode != targetCode, !preparingTranslation else { return }
         let source = Locale.Language(identifier: sourceCode)
         let target = Locale.Language(identifier: targetCode)
@@ -379,7 +298,7 @@ extension AppModel {
             translationConfiguration?.invalidate()
         } else {
             if #available(macOS 26.4, *) {
-                translationConfiguration = TranslationSession.Configuration(source: source, target: target, preferredStrategy: .lowLatency)
+                translationConfiguration = TranslationSession.Configuration(source: source, target: target, preferredStrategy: .highFidelity)
             } else {
                 translationConfiguration = TranslationSession.Configuration(source: source, target: target)
             }
@@ -391,8 +310,8 @@ extension AppModel {
         do {
             try await session.prepareTranslation()
             translationError = nil
-            nativeTranslationSessions.removeAll()
-            unavailableAppleTranslationPairs.removeAll()
+            appleTranslator.reset()
+            missingTranslationPair = nil
             translateLatest()
         } catch {
             translationError = "번역 언어 준비 실패: \(error.localizedDescription). ‘번역 언어 준비’를 눌러 다시 시도하세요."
