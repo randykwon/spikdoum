@@ -284,7 +284,8 @@ extension AppModel {
 
     func warmUpTranslationEngine() {
         guard settings.translation == .apple else { return }
-        let sourceCode = sourceLanguageSpec?.translationCode ?? detectedSTTLanguage?.translationCode ?? "en"
+        // Auto detection has no known source language until an utterance arrives.
+        guard let sourceCode = sourceLanguageSpec?.translationCode else { return }
         let targetCode = targetLanguageSpec.translationCode
         guard sourceCode != targetCode else { return }
         requestLowLatencyModelIfNeeded(sourceCode: sourceCode, targetCode: targetCode)
@@ -295,6 +296,14 @@ extension AppModel {
     }
     func requestLowLatencyModelIfNeeded(sourceCode: String, targetCode: String) {
         guard settings.translation == .apple, sourceCode != targetCode else { return }
+        let preferredCodes = autoLanguagePrefs.preferredCodes.compactMap { LanguageCatalog.language(for: $0)?.translationCode }
+        guard TranslationLanguageDownloadPolicy.allowsAutomaticRequest(
+            sourceCode: sourceCode,
+            targetCode: targetCode,
+            fixedSourceCode: sourceLanguageSpec?.translationCode,
+            preferredSourceCodes: preferredCodes,
+            userTargetCode: targetLanguageSpec.translationCode
+        ) else { return }
         let key = "\(sourceCode)->\(targetCode)"
         guard requestedLowLatencyPairs.insert(key).inserted else { return }
         Task { [weak self] in
@@ -308,7 +317,14 @@ extension AppModel {
                 availability = LanguageAvailability()
             }
             guard await availability.status(from: source, to: target) == .supported else { return }
-            guard self.settings.translation == .apple else { return }
+            guard self.settings.translation == .apple,
+                  TranslationLanguageDownloadPolicy.allowsAutomaticRequest(
+                    sourceCode: sourceCode,
+                    targetCode: targetCode,
+                    fixedSourceCode: self.sourceLanguageSpec?.translationCode,
+                    preferredSourceCodes: self.autoLanguagePrefs.preferredCodes.compactMap { LanguageCatalog.language(for: $0)?.translationCode },
+                    userTargetCode: self.targetLanguageSpec.translationCode
+                  ) else { return }
             if #available(macOS 26.4, *) {
                 self.translationConfiguration = TranslationSession.Configuration(
                     source: source, target: target, preferredStrategy: .lowLatency)
@@ -319,7 +335,14 @@ extension AppModel {
         }
     }
     func prepareTranslationLanguages() {
-        let sourceCode = missingTranslationPair?.source ?? sourceLanguageSpec?.translationCode ?? detectedSTTLanguage?.translationCode ?? "en"
+        let preferred = autoLanguagePrefs.preferredCodes.compactMap { LanguageCatalog.language(for: $0)?.translationCode }
+        guard let sourceCode = missingTranslationPair?.source
+            ?? sourceLanguageSpec?.translationCode
+            ?? detectedSTTLanguage?.translationCode
+            ?? (preferred.count == 1 ? preferred.first : nil) else {
+            translationError = "원문 언어를 선택하거나 음성 인식 후 필요한 언어쌍을 준비하세요."
+            return
+        }
         let targetCode = missingTranslationPair?.target ?? targetLanguageSpec.translationCode
         guard sourceCode != targetCode, !preparingTranslation else { return }
         let source = Locale.Language(identifier: sourceCode)
@@ -361,5 +384,24 @@ extension AppModel {
         } catch {
             translationError = "번역 언어 준비 실패: \(error.localizedDescription). ‘번역 언어 준비’를 눌러 다시 시도하세요."
         }
+    }
+}
+
+enum TranslationLanguageDownloadPolicy {
+    static func allowsAutomaticRequest(
+        sourceCode: String,
+        targetCode: String,
+        fixedSourceCode: String?,
+        preferredSourceCodes: [String],
+        userTargetCode: String
+    ) -> Bool {
+        guard sourceCode != targetCode else { return false }
+        let selectedSources = fixedSourceCode.map { [$0] } ?? preferredSourceCodes
+        // A configured source can translate into the user's target, and the microphone
+        // can reverse that direction. Never request a pair for an unrelated detection.
+        guard !selectedSources.isEmpty else { return true }
+        let selected = Set(selectedSources)
+        return (targetCode == userTargetCode && selected.contains(sourceCode))
+            || (sourceCode == userTargetCode && selected.contains(targetCode))
     }
 }

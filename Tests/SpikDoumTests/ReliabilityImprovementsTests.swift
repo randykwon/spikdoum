@@ -3,6 +3,17 @@ import AVFoundation
 import Testing
 @testable import SpikDoum
 
+@Test func translationDownloadsOnlySelectedLanguagePairs() {
+    let allows = TranslationLanguageDownloadPolicy.allowsAutomaticRequest
+    #expect(allows("en", "ko", nil, ["en", "fr"], "ko"))
+    #expect(allows("fr", "ko", nil, ["en", "fr"], "ko"))
+    #expect(allows("ko", "en", nil, ["en", "fr"], "ko"))
+    #expect(!allows("tr", "ko", nil, ["en", "fr"], "ko"))
+    #expect(!allows("en", "fr", nil, ["en", "fr"], "ko"))
+    #expect(allows("ja", "ko", "ja", ["en", "fr"], "ko"))
+    #expect(!allows("en", "ko", "ja", ["en", "fr"], "ko"))
+}
+
 @Test func summaryDigestParsesPlainAndCodeFencedJSON() throws {
     let plain = #"{"title":"회의 정리","preview":"일정 합의","summary":"다음 주 화요일 배포"}"#
     let parsedPlain = try SummaryPolicy.parseDigest(plain)

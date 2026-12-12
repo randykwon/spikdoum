@@ -1044,11 +1044,6 @@ final class AppModel: ObservableObject {
         Task { [weak self] in
             await self?.appleSpeechAssets.refreshStatuses(extraLocale: initialLang)
         }
-        if settings.translation == .apple {
-            let source = sourceLanguageSpec?.translationCode ?? detectedSTTLanguage?.translationCode ?? "en"
-            let target = targetLanguageSpec.translationCode
-            if source != target { requestLowLatencyModelIfNeeded(sourceCode: source, targetCode: target) }
-        }
     }
 
     private func scheduleHardwareDeviceRefresh() {
