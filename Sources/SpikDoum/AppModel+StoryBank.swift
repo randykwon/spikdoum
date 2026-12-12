@@ -76,17 +76,19 @@ extension AppModel {
         }
         panel.allowedContentTypes = types
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            let extracted = try KnowledgeBankExtractor.extract(from: url)
-            let count = storyBank.importMarkdown(extracted.extractedText)
-            if count > 0 {
-                storyBank.lastError = nil
-                presetNotice = "‘\(url.lastPathComponent)’에서 STAR 스토리 \(count)개를 스토리 뱅크에 추가했습니다."
-            } else {
-                storyBank.lastError = "파일에서 STAR 형식(`### 제목` + Situation/Task/Action/Result 또는 상황/행동/결과)을 찾지 못했습니다."
+        Task {
+            do {
+                let extracted = try await Task.detached(priority: .userInitiated) { try KnowledgeBankExtractor.extract(from: url) }.value
+                let count = storyBank.importMarkdown(extracted.extractedText)
+                if count > 0 {
+                    storyBank.lastError = nil
+                    presetNotice = "‘\(url.lastPathComponent)’에서 STAR 스토리 \(count)개를 스토리 뱅크에 추가했습니다."
+                } else {
+                    storyBank.lastError = "파일에서 STAR 형식(`### 제목` + Situation/Task/Action/Result 또는 상황/행동/결과)을 찾지 못했습니다."
+                }
+            } catch {
+                storyBank.lastError = "파일을 읽지 못했습니다: \(error.localizedDescription)"
             }
-        } catch {
-            storyBank.lastError = "파일을 읽지 못했습니다: \(error.localizedDescription)"
         }
     }
 

@@ -87,8 +87,34 @@ import Testing
         try store.saveSync(items)
         items[0].transcript += "추가 발화"
         let elapsed = try ContinuousClock().measure { try store.saveSync(items) }
-        let bytes = try store.file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        let bytes = try Data(contentsOf: store.file).count
         print("history benchmark: \(count) conversations, \(bytes) bytes, \(elapsed)")
-        #expect(try store.load().first?.transcript == items[0].transcript)
+        let restored = try store.load()
+        #expect(restored.count == count)
+        #expect(restored.first?.transcript == items[0].transcript)
     }
+}
+
+@Test @MainActor func cancelledAndOversizeImportsLeaveNoDocuments() async throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? fm.removeItem(at: root) }
+    let bank = KnowledgeBankStore(baseDirectory: root)
+    let url = root.appendingPathComponent("input.txt")
+    try Data("test".utf8).write(to: url)
+    let task = Task { try await bank.addFile(from: url) }
+    task.cancel()
+    do {
+        _ = try await task.value
+        Issue.record("Cancelled import was published")
+    } catch is CancellationError {}
+    let handle = try FileHandle(forWritingTo: url)
+    try handle.truncate(atOffset: 101 * 1024 * 1024)
+    try handle.close()
+    do {
+        _ = try await bank.addFile(from: url)
+        Issue.record("Oversize file was accepted")
+    } catch is CloudFailure {}
+    #expect(bank.documents.isEmpty)
+    #expect(try fm.contentsOfDirectory(atPath: root.appendingPathComponent("Files").path).isEmpty)
 }

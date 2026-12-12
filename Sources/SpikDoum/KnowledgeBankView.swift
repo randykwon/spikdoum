@@ -704,7 +704,7 @@ struct KnowledgeBankView: View {
                     .multilineTextAlignment(.center)
                 Button {
                     guard importTask == nil else { return }
-                startImport(model.pickKnowledgeFiles())
+                    startImport(model.pickKnowledgeFiles())
                 } label: {
                     Label("첫 파일 추가하기", systemImage: "doc.badge.plus")
                 }

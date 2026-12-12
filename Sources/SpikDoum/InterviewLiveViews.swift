@@ -200,4 +200,3 @@ struct InterviewAnswerStopwatchView: View {
         }
     }
 }
-

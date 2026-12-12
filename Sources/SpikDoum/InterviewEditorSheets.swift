@@ -368,4 +368,3 @@ struct InterviewPreparedAnswerEditorSheet: View {
         .frame(width: 600)
     }
 }
-
