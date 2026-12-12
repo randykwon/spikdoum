@@ -131,7 +131,7 @@ struct ContentView: View {
     private var visibleSelection: Set<UUID> { selectedConversations.intersection(visibleConversations.map(\.id)) }
     private var deletionDescription: String {
         let titles = model.conversations.filter { pendingDeletion.contains($0.id) }.prefix(3).map(\.title).joined(separator: "\n")
-        return "선택한 \(pendingDeletion.count)개 대화의 원문, 번역, 조언, 요약 이력과 앱 관리 백업의 사본을 삭제합니다. 복원할 수 없습니다.\n\n" + titles + (pendingDeletion.count > 3 ? "\n외 \(pendingDeletion.count - 3)개" : "")
+        return "선택한 \(pendingDeletion.count)개 대화의 원문, 번역, 조언, 요약 이력, 녹음·화면 캡처와 앱 관리 백업의 사본을 삭제합니다. 복원할 수 없습니다.\n\n" + titles + (pendingDeletion.count > 3 ? "\n외 \(pendingDeletion.count - 3)개" : "")
     }
     private var visibleConversations: [Conversation] { ConversationSearch.filter(model.conversations, query: searchQuery, archived: showingArchive) }
     private func requestRemoval(_ id: UUID) {
@@ -1185,6 +1185,23 @@ struct ContentView: View {
                 .overlay(alignment: .bottomTrailing) {
                     // Bottom-right floating toast stack so notices never cover top toolbar buttons.
                     VStack(alignment: .trailing, spacing: 6) {
+                        if let error = model.saveError {
+                            HStack {
+                                Text(error).foregroundStyle(.red)
+                                Button("다시 저장") { model.save() }
+                            }
+                        }
+                        if !model.pendingMediaRemoval.isEmpty {
+                            HStack {
+                                Text("대화 기록 삭제 후 녹음·캡처 폴더 \(model.pendingMediaRemoval.count)개가 남았습니다.")
+                                Button("삭제 재시도") { model.retryMediaRemoval() }
+                                Button("폴더 보기") {
+                                    NSWorkspace.shared.activateFileViewerSelecting(model.pendingMediaRemoval.map {
+                                        RecordingStorage.conversationFolder(for: $0, root: RecordingStorage.recordingsRoot(nextTo: model.store.file))
+                                    })
+                                }
+                            }
+                        }
                         if let error = model.message {
                             HStack(spacing: 8) {
                                 Image(systemName: "exclamationmark.octagon.fill").foregroundStyle(.red)

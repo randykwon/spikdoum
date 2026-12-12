@@ -569,7 +569,11 @@ final class AppModel: ObservableObject {
     let cloudCapture = CloudSpeechCapture()
     var stableCloudTranscript: String?
     var persistenceTask: Task<Void, Never>?
+    var saveRevision = 0
     var hasUnsavedChanges = false
+    var retryDelay = 2
+    @Published var saveError: String?
+    @Published var pendingMediaRemoval: Set<UUID> = []
     var suspendPersistenceAfterLoadFailure = false
     private let hardwareMonitor = AudioHardwareMonitor()
     private var deviceRefreshDebounceTask: Task<Void, Never>?
@@ -1520,15 +1524,18 @@ final class AppModel: ObservableObject {
         if removingCurrent { stop() }
         persistenceTask?.cancel()
         persistenceTask = nil
+        saveRevision += 1
         store.cancelAndDrain()
         let remaining = conversations.filter { !targets.contains($0.id) }
         do {
-            try ConversationLifecycle.persistRemoval(ids: targets, remaining: remaining, file: store.file)
+            let removal = try ConversationLifecycle.persistRemoval(ids: targets, remaining: remaining, file: store.file)
             conversations = remaining
             hasUnsavedChanges = false
+            saveError = nil
+            pendingMediaRemoval.formUnion(removal)
             if removingCurrent { selectNextActive() }
             return true
-        } catch { message = "완전 삭제 실패: \(error.localizedDescription)"; return false }
+        } catch { scheduleSave(); message = "완전 삭제 실패: \(error.localizedDescription)"; return false }
     }
     private func selectNextActive() {
         if let next = conversations.first(where: { $0.archivedAt == nil }) { select(next.id) }
@@ -1577,33 +1584,4 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func scheduleSave() {
-        guard !suspendPersistenceAfterLoadFailure else { return }
-        hasUnsavedChanges = true
-        persistenceTask?.cancel()
-        persistenceTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(2500))
-            guard !Task.isCancelled else { return }
-            self?.save()
-        }
-    }
-    func save() {
-        guard !suspendPersistenceAfterLoadFailure else { return }
-        persistenceTask?.cancel()
-        persistenceTask = nil
-        hasUnsavedChanges = false
-        let snapshot = conversations
-        store.saveAsync(snapshot) { [weak self] errorMessage in
-            Task { @MainActor in self?.message = errorMessage }
-        }
-    }
-    func saveSynchronously() {
-        guard !suspendPersistenceAfterLoadFailure else { return }
-        persistenceTask?.cancel()
-        persistenceTask = nil
-        do {
-            try store.saveSync(conversations)
-            hasUnsavedChanges = false
-        } catch { message = "기록 저장 실패: \(error.localizedDescription)" }
-    }
 }

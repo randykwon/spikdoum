@@ -404,7 +404,7 @@ extension AppModel {
                     let tickSeconds: Double = (self?.simpleFastMode ?? false) ? 0.9 : 2.0
                     try? await Task.sleep(for: .milliseconds(Int(tickSeconds * 1000)))
                     guard !Task.isCancelled, let self else { return }
-                    if self.hasUnsavedChanges { self.save() }
+                    if self.hasUnsavedChanges && self.persistenceTask != nil && self.saveError == nil { self.save() }
                     self.translateLatest(automatic: true)
                     if !self.simpleFastMode && !self.shouldSuppressBackgroundLLMForPresentation && (self.autoAdvice || self.showTranslationKeywords) {
                         await self.refreshAssistance()
@@ -463,6 +463,6 @@ extension AppModel {
               let index = conversations.firstIndex(where: { $0.id == targetID }) else { return }
         if conversations[index].audioClips == nil { conversations[index].audioClips = [] }
         conversations[index].audioClips?.append(clip)
-        hasUnsavedChanges = true
+        scheduleSave()
     }
 }

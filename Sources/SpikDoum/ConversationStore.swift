@@ -6,7 +6,8 @@ final class ConversationStore: @unchecked Sendable {
     let file: URL
     private let queue = DispatchQueue(label: "SpikDoum.ConversationStore", qos: .utility)
     private let lock = NSLock()
-    private var latest: [Conversation]?
+    typealias Completion = @Sendable (Result<Void, Error>) -> Void
+    private var latest: (items: [Conversation], completion: Completion)?
     private var scheduled = false
 
     private var lastWrittenData: Data?
@@ -42,15 +43,15 @@ final class ConversationStore: @unchecked Sendable {
         return backupURL
     }
 
-    func saveAsync(_ conversations: [Conversation], onError: @escaping @Sendable (String) -> Void) {
+    func saveAsync(_ conversations: [Conversation], completion: @escaping Completion) {
         lock.lock()
-        latest = conversations
+        latest = (conversations, completion)
         let shouldSchedule = !scheduled
         scheduled = true
         lock.unlock()
         guard shouldSchedule else { return }
         queue.async { [weak self] in
-            self?.drainPending(onError: onError)
+            self?.drainPending()
         }
     }
 
@@ -73,10 +74,10 @@ final class ConversationStore: @unchecked Sendable {
         lock.lock()
         latest = nil
         lock.unlock()
-        queue.sync {}
+        queue.sync { lastWrittenData = nil }
     }
 
-    private func drainPending(onError: @escaping @Sendable (String) -> Void) {
+    private func drainPending() {
         while true {
             lock.lock()
             let snapshot = latest
@@ -89,9 +90,10 @@ final class ConversationStore: @unchecked Sendable {
             lock.unlock()
             guard let snapshot else { return }
             do {
-                try writeIfChanged(snapshot)
+                try writeIfChanged(snapshot.items)
+                snapshot.completion(.success(()))
             } catch {
-                onError("기록 저장 실패: \(error.localizedDescription)")
+                snapshot.completion(.failure(error))
             }
         }
     }
