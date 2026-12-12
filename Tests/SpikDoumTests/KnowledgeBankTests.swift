@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import SpikDoum
 
-@Test @MainActor func knowledgeBankArchivesDeduplicatesPersistsAndDeletesFiles() throws {
+@Test @MainActor func knowledgeBankArchivesDeduplicatesPersistsAndDeletesFiles() async throws {
     let tempRoot = FileManager.default.temporaryDirectory
         .appendingPathComponent("SpikDoumKnowledgeBankTest-\(UUID().uuidString)", isDirectory: true)
     defer { try? FileManager.default.removeItem(at: tempRoot) }
@@ -25,7 +25,7 @@ import Testing
     """
     try guideContent.write(to: guideFile, atomically: true, encoding: .utf8)
 
-    let firstAdd = try store.addFile(from: guideFile, tags: ["Anthropic", "면접"])
+    let firstAdd = try await store.addFile(from: guideFile, tags: ["Anthropic", "면접"])
     #expect(firstAdd.wasDuplicate == false)
     #expect(firstAdd.document.category == .interviewAnswers)
     #expect(firstAdd.document.preparedAnswerCount == 2)
@@ -33,7 +33,7 @@ import Testing
     #expect(FileManager.default.fileExists(atPath: store.storedFileURL(for: firstAdd.document).path))
 
     // 2. Adding the identical file again deduplicates by SHA-256 and increments useCount
-    let secondAdd = try store.addFile(from: guideFile)
+    let secondAdd = try await store.addFile(from: guideFile)
     #expect(secondAdd.wasDuplicate == true)
     #expect(secondAdd.document.id == firstAdd.document.id)
     #expect(secondAdd.document.useCount == 2)

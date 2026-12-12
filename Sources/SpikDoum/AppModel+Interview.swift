@@ -95,21 +95,27 @@ extension AppModel {
         }
         panel.allowedContentTypes = types
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            let extracted = try KnowledgeBankExtractor.extract(from: url)
-            let text = extracted.extractedText.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else {
-                interviewError = "선택한 파일에 텍스트 내용이 없습니다."
-                return
+        let target = selectedID
+        Task {
+            do {
+                let extracted = try await Task.detached(priority: .userInitiated) { try KnowledgeBankExtractor.extract(from: url) }.value
+                guard selectedID == target else { return }
+                let text = extracted.extractedText.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else {
+                    interviewError = "선택한 파일에 텍스트 내용이 없습니다."
+                    return
+                }
+                mutateInterview(saveImmediately: true) { session in
+                    session.resumeSummary = String(text.prefix(4000))
+                }
+                let archived = await registerFileInKnowledgeBank(from: url, preferredCategory: .resume, autoLink: true)
+                    guard selectedID == target else { return }
+                    guard archived != nil else { interviewError = knowledgeBank.lastError; return }
+                interviewError = nil
+                presetNotice = "‘\(url.lastPathComponent)’에서 이력·경력 요약을 불러오고 지식은행에 자동 보관했습니다."
+            } catch {
+                interviewError = "파일을 읽지 못했습니다: \(error.localizedDescription)"
             }
-            mutateInterview(saveImmediately: true) { session in
-                session.resumeSummary = String(text.prefix(4000))
-            }
-            _ = registerFileInKnowledgeBank(from: url, preferredCategory: .resume, autoLink: true)
-            interviewError = nil
-            presetNotice = "‘\(url.lastPathComponent)’에서 이력·경력 요약을 불러오고 지식은행에 자동 보관했습니다."
-        } catch {
-            interviewError = "파일을 읽지 못했습니다: \(error.localizedDescription)"
         }
     }
 
@@ -129,19 +135,25 @@ extension AppModel {
         }
         panel.allowedContentTypes = types
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            let extracted = try KnowledgeBankExtractor.extract(from: url)
-            let count = importInterviewPreparedAnswers(
-                fromMarkdown: extracted.extractedText,
-                sourceName: url.lastPathComponent,
-                replaceExisting: replaceExisting,
-                archiveToKnowledgeBank: false
-            )
-            if count > 0 {
-                _ = registerFileInKnowledgeBank(from: url, preferredCategory: .interviewAnswers, autoLink: true)
+        let target = selectedID
+        Task {
+            do {
+                let extracted = try await Task.detached(priority: .userInitiated) { try KnowledgeBankExtractor.extract(from: url) }.value
+                guard selectedID == target else { return }
+                let count = importInterviewPreparedAnswers(
+                    fromMarkdown: extracted.extractedText,
+                    sourceName: url.lastPathComponent,
+                    replaceExisting: replaceExisting,
+                    archiveToKnowledgeBank: false
+                )
+                if count > 0 {
+                    let archived = await registerFileInKnowledgeBank(from: url, preferredCategory: .interviewAnswers, autoLink: true)
+                    guard selectedID == target else { return }
+                    guard archived != nil else { interviewError = knowledgeBank.lastError; return }
+                }
+            } catch {
+                interviewError = "답변 파일을 읽지 못했습니다: \(error.localizedDescription)"
             }
-        } catch {
-            interviewError = "답변 파일을 읽지 못했습니다: \(error.localizedDescription)"
         }
     }
 

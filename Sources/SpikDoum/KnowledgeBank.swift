@@ -150,7 +150,7 @@ enum KnowledgeBankExtractor {
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
-    static func extract(from url: URL) throws -> KnowledgeBankExtractionResult {
+    static func extract(from url: URL, originalName: String? = nil) throws -> KnowledgeBankExtractionResult {
         let ext = url.pathExtension.lowercased()
         var text = ""
         var slideCount = 0
@@ -173,7 +173,7 @@ enum KnowledgeBankExtractor {
         let cleaned = normalizeExtractedText(text)
         let parsedAnswers = InterviewPreparedAnswerParser.parse(cleaned).answers.count
         let suggested = inferCategory(
-            fileName: url.lastPathComponent,
+            fileName: originalName ?? url.lastPathComponent,
             fileExtension: ext,
             text: cleaned,
             preparedAnswerCount: parsedAnswers,
@@ -355,6 +355,7 @@ final class KnowledgeBankStore: ObservableObject {
     private let textsDirectory: URL
     private let indexFileURL: URL
     private let fileManager: FileManager
+    private var indexUnreadable = false
     private var textCache: [UUID: String] = [:]
 
     init(
@@ -373,6 +374,7 @@ final class KnowledgeBankStore: ObservableObject {
 
     func load() {
         do {
+            indexUnreadable = false
             try ensureDirectories()
             guard fileManager.fileExists(atPath: indexFileURL.path) else {
                 documents = []
@@ -383,6 +385,7 @@ final class KnowledgeBankStore: ObservableObject {
             documents = Self.sorted(decoded)
             lastError = nil
         } catch {
+            indexUnreadable = true
             lastError = "지식은행 목록을 불러오지 못했습니다: \(error.localizedDescription)"
         }
     }
@@ -392,10 +395,43 @@ final class KnowledgeBankStore: ObservableObject {
         from sourceURL: URL,
         preferredCategory: KnowledgeBankCategory? = nil,
         tags: [String] = []
-    ) throws -> (document: KnowledgeBankDocument, wasDuplicate: Bool) {
+    ) async throws -> (document: KnowledgeBankDocument, wasDuplicate: Bool) {
         try ensureDirectories()
-        let rawData = try Data(contentsOf: sourceURL)
-        let hash = KnowledgeBankExtractor.sha256Hex(of: rawData)
+        let id = UUID()
+        let rawExt = sourceURL.pathExtension.lowercased()
+        let safeExt = rawExt.isEmpty ? "txt" : rawExt
+        let storedFileName = "\(id.uuidString).\(safeExt)"
+        let textFileName = "\(id.uuidString).txt"
+
+        let destFileURL = filesDirectory.appendingPathComponent(storedFileName)
+        let destTextURL = textsDirectory.appendingPathComponent(textFileName)
+        var committed = false
+        defer {
+            if !committed {
+                try? fileManager.removeItem(at: destFileURL)
+                try? fileManager.removeItem(at: destTextURL)
+            }
+        }
+        let worker = Task.detached(priority: .userInitiated) {
+            let limit = 100 * 1024 * 1024
+            let info = try sourceURL.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+            guard info.isRegularFile == true, let size = info.fileSize, size <= limit else {
+                throw CloudFailure(message: "100 MB 이하의 일반 파일을 선택하세요.")
+            }
+            try Task.checkCancellation()
+            let raw = try Data(contentsOf: sourceURL)
+            let hash = KnowledgeBankExtractor.sha256Hex(of: raw)
+            try raw.write(to: destFileURL, options: .atomic)
+            try Task.checkCancellation()
+            let result = try KnowledgeBankExtractor.extract(from: destFileURL, originalName: sourceURL.lastPathComponent)
+            try Task.checkCancellation()
+            try Data(result.extractedText.utf8).write(to: destTextURL, options: .atomic)
+            return (hash, raw.count, result)
+        }
+        let (hash, byteCount, extracted) = try await withTaskCancellationHandler {
+            try await worker.value
+        } onCancel: { worker.cancel() }
+        try Task.checkCancellation()
 
         if let existingIdx = documents.firstIndex(where: { $0.contentHash == hash }) {
             var existing = documents[existingIdx]
@@ -408,23 +444,11 @@ final class KnowledgeBankStore: ObservableObject {
                 let mergedTags = Array(Set(existing.tags + tags)).sorted()
                 existing.tags = mergedTags
             }
-            documents[existingIdx] = existing
-            documents = Self.sorted(documents)
-            persistIndex()
+            var next = documents
+            next[existingIdx] = existing
+            try commit(next)
             return (existing, true)
         }
-
-        let extracted = try KnowledgeBankExtractor.extract(from: sourceURL)
-        let id = UUID()
-        let rawExt = sourceURL.pathExtension.lowercased()
-        let safeExt = rawExt.isEmpty ? "txt" : rawExt
-        let storedFileName = "\(id.uuidString).\(safeExt)"
-        let textFileName = "\(id.uuidString).txt"
-
-        let destFileURL = filesDirectory.appendingPathComponent(storedFileName)
-        let destTextURL = textsDirectory.appendingPathComponent(textFileName)
-        try rawData.write(to: destFileURL, options: .atomic)
-        try Data(extracted.extractedText.utf8).write(to: destTextURL, options: .atomic)
 
         let baseTitle = sourceURL.deletingPathExtension().lastPathComponent
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -438,7 +462,7 @@ final class KnowledgeBankStore: ObservableObject {
             storedFileName: storedFileName,
             extractedTextFileName: textFileName,
             contentHash: hash,
-            fileSizeBytes: Int64(rawData.count),
+            fileSizeBytes: Int64(byteCount),
             characterCount: extracted.extractedText.count,
             preview: KnowledgeBankExtractor.makePreview(from: extracted.extractedText),
             category: preferredCategory ?? extracted.suggestedCategory,
@@ -450,11 +474,9 @@ final class KnowledgeBankStore: ObservableObject {
             preparedAnswerCount: extracted.preparedAnswerCount,
             slideCount: extracted.slideCount
         )
+        try commit(documents + [doc])
+        committed = true
         textCache[id] = extracted.extractedText
-        documents.append(doc)
-        documents = Self.sorted(documents)
-        persistIndex()
-        lastError = nil
         return (doc, false)
     }
 
@@ -475,9 +497,9 @@ final class KnowledgeBankStore: ObservableObject {
             var existing = documents[existingIdx]
             existing.lastUsedAt = Date()
             existing.useCount += 1
-            documents[existingIdx] = existing
-            documents = Self.sorted(documents)
-            persistIndex()
+            var next = documents
+            next[existingIdx] = existing
+            try commit(next)
             return (existing, true)
         }
 
@@ -492,6 +514,13 @@ final class KnowledgeBankStore: ObservableObject {
         let storedFileName = "\(id.uuidString).\(ext)"
         let textFileName = "\(id.uuidString).txt"
 
+        var committed = false
+        defer {
+            if !committed {
+                try? fileManager.removeItem(at: filesDirectory.appendingPathComponent(storedFileName))
+                try? fileManager.removeItem(at: textsDirectory.appendingPathComponent(textFileName))
+            }
+        }
         try data.write(to: filesDirectory.appendingPathComponent(storedFileName), options: .atomic)
         try Data(analysis.extractedText.utf8).write(to: textsDirectory.appendingPathComponent(textFileName), options: .atomic)
 
@@ -515,11 +544,9 @@ final class KnowledgeBankStore: ObservableObject {
             preparedAnswerCount: analysis.preparedAnswerCount,
             slideCount: 0
         )
+        try commit(documents + [doc])
+        committed = true
         textCache[id] = analysis.extractedText
-        documents.append(doc)
-        documents = Self.sorted(documents)
-        persistIndex()
-        lastError = nil
         return (doc, false)
     }
 
@@ -548,21 +575,21 @@ final class KnowledgeBankStore: ObservableObject {
         isPinned: Bool? = nil
     ) {
         guard let idx = documents.firstIndex(where: { $0.id == id }) else { return }
+        var next = documents
         if let title {
             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { documents[idx].title = trimmed }
+            if !trimmed.isEmpty { next[idx].title = trimmed }
         }
         if let category {
-            documents[idx].category = category
+            next[idx].category = category
         }
         if let tags {
-            documents[idx].tags = Self.cleanTags(tags)
+            next[idx].tags = Self.cleanTags(tags)
         }
         if let isPinned {
-            documents[idx].isPinned = isPinned
+            next[idx].isPinned = isPinned
         }
-        documents = Self.sorted(documents)
-        persistIndex()
+        do { try commit(next) } catch { return }
     }
 
     func updateText(id: UUID, newText rawText: String) {
@@ -570,40 +597,52 @@ final class KnowledgeBankStore: ObservableObject {
         let cleaned = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         let data = Data(cleaned.utf8)
         let doc = documents[idx]
+        var next = documents
+        let original = storedFileURL(for: doc)
+        let textFile = textsDirectory.appendingPathComponent(doc.extractedTextFileName)
+        var rollback: [(URL, Data)] = []
+        func replace(_ url: URL) throws {
+            rollback.append((url, try Data(contentsOf: url)))
+            try data.write(to: url, options: .atomic)
+        }
         do {
             try ensureDirectories()
-            try data.write(to: textsDirectory.appendingPathComponent(doc.extractedTextFileName), options: .atomic)
+            try replace(textFile)
             if ["md", "markdown", "txt", "csv", "json", "yaml", "yml"].contains(doc.fileExtension.lowercased()) {
-                try data.write(to: filesDirectory.appendingPathComponent(doc.storedFileName), options: .atomic)
-                documents[idx].fileSizeBytes = Int64(data.count)
-                documents[idx].contentHash = KnowledgeBankExtractor.sha256Hex(of: data)
+                try replace(original)
+                next[idx].fileSizeBytes = Int64(data.count)
+                next[idx].contentHash = KnowledgeBankExtractor.sha256Hex(of: data)
             }
-            documents[idx].characterCount = cleaned.count
-            documents[idx].preview = KnowledgeBankExtractor.makePreview(from: cleaned)
-            documents[idx].preparedAnswerCount = InterviewPreparedAnswerParser.parse(cleaned).answers.count
+            next[idx].characterCount = cleaned.count
+            next[idx].preview = KnowledgeBankExtractor.makePreview(from: cleaned)
+            next[idx].preparedAnswerCount = InterviewPreparedAnswerParser.parse(cleaned).answers.count
+            try commit(next)
             textCache[id] = cleaned
-            persistIndex()
-            lastError = nil
         } catch {
+            for (url, bytes) in rollback { try? bytes.write(to: url, options: .atomic) }
             lastError = "문서 내용을 저장하지 못했습니다: \(error.localizedDescription)"
         }
     }
 
     func markUsed(_ id: UUID) {
         guard let idx = documents.firstIndex(where: { $0.id == id }) else { return }
-        documents[idx].useCount += 1
-        documents[idx].lastUsedAt = Date()
-        documents = Self.sorted(documents)
-        persistIndex()
+        var next = documents
+        next[idx].useCount += 1
+        next[idx].lastUsedAt = Date()
+        do { try commit(next) } catch { return }
     }
 
-    func delete(_ id: UUID) {
-        guard let idx = documents.firstIndex(where: { $0.id == id }) else { return }
-        let removed = documents.remove(at: idx)
+    @discardableResult
+    func delete(_ id: UUID) -> Bool {
+        guard let removed = document(for: id) else { return false }
+        do { try commit(documents.filter { $0.id != id }) } catch { return false }
         textCache.removeValue(forKey: id)
-        try? fileManager.removeItem(at: filesDirectory.appendingPathComponent(removed.storedFileName))
-        try? fileManager.removeItem(at: textsDirectory.appendingPathComponent(removed.extractedTextFileName))
-        persistIndex()
+        for url in [storedFileURL(for: removed), textsDirectory.appendingPathComponent(removed.extractedTextFileName)] {
+            do { try fileManager.removeItem(at: url) }
+            catch CocoaError.fileNoSuchFile { continue }
+            catch { lastError = "파일 삭제 실패: \(url.path)" }
+        }
+        return true
     }
 
     /// Selects the most relevant excerpts from linked Knowledge Bank documents for AI coaching & interview prompts.
@@ -716,15 +755,20 @@ final class KnowledgeBankStore: ObservableObject {
         try fileManager.createDirectory(at: textsDirectory, withIntermediateDirectories: true)
     }
 
-    private func persistIndex() {
+    private func commit(_ proposed: [KnowledgeBankDocument]) throws {
         do {
             try ensureDirectories()
+            guard !indexUnreadable else { throw CloudFailure(message: "기존 목록을 읽지 못해 덮어쓰기를 중단했습니다.") }
+            let next = Self.sorted(proposed)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            let data = try encoder.encode(documents)
+            let data = try encoder.encode(next)
             try data.write(to: indexFileURL, options: .atomic)
+            documents = next
+            lastError = nil
         } catch {
             lastError = "지식은행 저장 실패: \(error.localizedDescription)"
+            throw error
         }
     }
 }

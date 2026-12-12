@@ -45,6 +45,8 @@ struct KnowledgeBankView: View {
         case category(KnowledgeBankCategory)
     }
 
+    @State private var importTask: Task<Void, Never>?
+    @State private var importStatus = ""
     @State private var filterScope: FilterScope = .all
     @State private var searchText: String = ""
     @State private var selectedDocID: UUID? = nil
@@ -93,6 +95,13 @@ struct KnowledgeBankView: View {
             headerBar
             Divider()
 
+            if importTask != nil {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text(importStatus).lineLimit(1)
+                    Button("취소") { importTask?.cancel() }
+                }.padding(6)
+            }
             if let err = bank.lastError, !err.isEmpty {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -148,8 +157,8 @@ struct KnowledgeBankView: View {
                     }
                     selectedDocID = created.id
                     syncDrafts(for: bank.document(for: created.id))
+                    showingNewNoteSheet = false
                 }
-                showingNewNoteSheet = false
             } onCancel: {
                 showingNewNoteSheet = false
             }
@@ -197,11 +206,7 @@ struct KnowledgeBankView: View {
             Spacer()
 
             Button {
-                let added = model.importFilesIntoKnowledgeBank(autoLinkToCurrent: true)
-                if let first = added.first {
-                    selectedDocID = first.id
-                    syncDrafts(for: first)
-                }
+                startImport(model.pickKnowledgeFiles())
             } label: {
                 Label("파일 추가", systemImage: "doc.badge.plus")
                     .font(.caption.bold())
@@ -633,14 +638,14 @@ struct KnowledgeBankView: View {
                     if editingText {
                         Button("취소") {
                             draftBodyText = bank.readText(for: doc.id) ?? ""
-                            editingText = false
+                            if bank.lastError == nil { editingText = false }
                         }
                         .controlSize(.mini)
                         .buttonStyle(.bordered)
 
                         Button("내용 저장") {
                             bank.updateText(id: doc.id, newText: draftBodyText)
-                            editingText = false
+                            if bank.lastError == nil { editingText = false }
                         }
                         .controlSize(.mini)
                         .buttonStyle(.borderedProminent)
@@ -696,11 +701,7 @@ struct KnowledgeBankView: View {
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                 Button {
-                    let added = model.importFilesIntoKnowledgeBank(autoLinkToCurrent: true)
-                    if let first = added.first {
-                        selectedDocID = first.id
-                        syncDrafts(for: first)
-                    }
+                    startImport(model.pickKnowledgeFiles())
                 } label: {
                     Label("첫 파일 추가하기", systemImage: "doc.badge.plus")
                 }
@@ -732,6 +733,20 @@ struct KnowledgeBankView: View {
         bank.updateMetadata(id: id, title: draftTitle, tags: tags)
     }
 
+    private func startImport(_ urls: [URL]) {
+        guard !urls.isEmpty, importTask == nil else { return }
+        importTask = Task { @MainActor in
+            defer { importTask = nil }
+            let added = await model.importDroppedURLsIntoKnowledgeBank(urls) { index, name in
+                importStatus = "\(index + 1)/\(urls.count) · \(name)"
+            }
+            if let first = added.first {
+                selectedDocID = first.id
+                syncDrafts(for: first)
+            }
+        }
+    }
+
     private func handleFileDrop(_ providers: [NSItemProvider]) -> Bool {
         let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
         guard !fileProviders.isEmpty else { return false }
@@ -761,11 +776,7 @@ struct KnowledgeBankView: View {
 
         group.notify(queue: .main) {
             guard !urls.isEmpty else { return }
-            let added = model.importDroppedURLsIntoKnowledgeBank(urls, autoLinkToCurrent: true)
-            if let first = added.first {
-                selectedDocID = first.id
-                syncDrafts(for: first)
-            }
+            startImport(urls)
         }
         return true
     }

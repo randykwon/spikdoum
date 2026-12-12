@@ -50,6 +50,7 @@ extension AppModel {
     }
 
     func deleteKnowledgeDocument(_ documentID: UUID) {
+        guard knowledgeBank.delete(documentID) else { return }
         for idx in conversations.indices {
             if var ids = conversations[idx].knowledgeDocumentIDs {
                 let before = ids.count
@@ -59,7 +60,6 @@ extension AppModel {
                 }
             }
         }
-        knowledgeBank.delete(documentID)
         save()
     }
 
@@ -69,10 +69,11 @@ extension AppModel {
         from url: URL,
         preferredCategory: KnowledgeBankCategory? = nil,
         autoLink: Bool = true
-    ) -> KnowledgeBankDocument? {
+    ) async -> KnowledgeBankDocument? {
+        let target = selectedID
         do {
-            let result = try knowledgeBank.addFile(from: url, preferredCategory: preferredCategory)
-            if autoLink {
+            let result = try await knowledgeBank.addFile(from: url, preferredCategory: preferredCategory)
+            if autoLink && target == selectedID {
                 linkKnowledgeDocument(result.document.id, markUsed: false)
             }
             return result.document
@@ -112,7 +113,7 @@ extension AppModel {
 
     /// Opens a multi-select file dialog to import reusable files into the Knowledge Bank.
     @discardableResult
-    func importFilesIntoKnowledgeBank(autoLinkToCurrent: Bool = true) -> [KnowledgeBankDocument] {
+    func pickKnowledgeFiles() -> [URL] {
         let panel = NSOpenPanel()
         panel.title = "지식은행에 재활용할 파일 추가 (.md, .txt, .pdf, .pptx, .docx 등)"
         panel.prompt = "지식은행에 추가"
@@ -120,26 +121,30 @@ extension AppModel {
         panel.canChooseDirectories = false
         panel.allowedContentTypes = KnowledgeBankExtractor.allowedContentTypes
         guard panel.runModal() == .OK, !panel.urls.isEmpty else { return [] }
-        return importDroppedURLsIntoKnowledgeBank(panel.urls, autoLinkToCurrent: autoLinkToCurrent)
+        return panel.urls
     }
 
     @discardableResult
     func importDroppedURLsIntoKnowledgeBank(
         _ urls: [URL],
-        autoLinkToCurrent: Bool = true
-    ) -> [KnowledgeBankDocument] {
+        progress: (Int, String) -> Void
+    ) async -> [KnowledgeBankDocument] {
+        let target = selectedID
         var added: [KnowledgeBankDocument] = []
         var duplicateCount = 0
         var failures: [String] = []
-        for url in urls {
+        for (offset, url) in urls.enumerated() {
+            guard !Task.isCancelled else { break }
+            progress(offset, url.lastPathComponent)
             do {
-                let result = try knowledgeBank.addFile(from: url)
+                let result = try await knowledgeBank.addFile(from: url)
                 if result.wasDuplicate { duplicateCount += 1 }
                 added.append(result.document)
-                if autoLinkToCurrent {
+                if target == selectedID {
                     linkKnowledgeDocument(result.document.id, markUsed: false)
                 }
-            } catch {
+            } catch is CancellationError { break }
+            catch {
                 failures.append("\(url.lastPathComponent): \(error.localizedDescription)")
             }
         }
@@ -149,13 +154,7 @@ extension AppModel {
             knowledgeBank.lastError = nil
         }
         if !added.isEmpty {
-            if added.count == 1, let first = added.first {
-                presetNotice = duplicateCount > 0
-                    ? "지식은행에 이미 보관된 ‘\(first.title)’ 파일을 재활용 연결했습니다."
-                    : "‘\(first.title)’ 파일을 지식은행에 보관\(autoLinkToCurrent ? "하고 현재 대화에 연결" : "")했습니다."
-            } else {
-                presetNotice = "지식은행에 \(added.count)개 파일을 추가\(autoLinkToCurrent ? "하고 현재 대화에 연결" : "")했습니다."
-            }
+            presetNotice = "지식은행에 \(added.count - duplicateCount)개 추가 · 기존 문서 \(duplicateCount)개 재사용"
         }
         return added
     }
