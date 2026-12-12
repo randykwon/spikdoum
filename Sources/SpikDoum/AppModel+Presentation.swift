@@ -6,6 +6,26 @@ import FoundationModels
 /// upcoming highlights, and narrative flow analysis) so SwiftUI redraws stay O(1).
 @MainActor
 final class PresentationRenderCache {
+    private struct CaptionKey: Equatable {
+        let id: UUID
+        let transcript: String
+        let translations: [TranslationEntry]?
+        let spans: [TranscriptSpan]?
+    }
+    private var captionKey: CaptionKey?
+    private var cachedCaptions: [ConversationBlock] = []
+
+    func recentCaptions(for conversation: Conversation?) -> [ConversationBlock] {
+        guard let conversation else { return [] }
+        let key = CaptionKey(id: conversation.id, transcript: conversation.transcript,
+                             translations: conversation.translations, spans: conversation.transcriptSpans)
+        if key != captionKey {
+            cachedCaptions = ConversationBlocks.recentCaptions(conversation)
+            captionKey = key
+        }
+        return cachedCaptions
+    }
+
     private var cachedNotesMarkdown: String?
     private var cachedCards: [PresentationCueCard] = []
     private var cachedFormattedByID: [String: CueCardFormattedContent] = [:]

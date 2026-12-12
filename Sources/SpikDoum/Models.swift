@@ -14,7 +14,7 @@ struct Advice: Codable, Identifiable {
     var sourceExcerpt: String? = nil
     var strategyID: String? = nil
 }
-struct TranslationEntry: Codable, Identifiable {
+struct TranslationEntry: Codable, Identifiable, Equatable {
     var id = UUID()
     var source: String
     var date: Date? = Date()

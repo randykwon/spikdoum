@@ -37,3 +37,18 @@ func appleEnglishToKoreanLiveSentences() async throws {
         #expect(result.contains { "가"..."힣" ~= $0 })
     }
 }
+
+@MainActor @Test func recentCaptionsTrackLongHistoryAndSameLengthRevisions() {
+    let cache = PresentationRenderCache()
+    let entries = (0..<100).map {
+        TranslationEntry(source: "A", translated: "가", sourceStart: $0, sourceEnd: $0 + 1)
+    }
+    var conversation = Conversation(transcript: String(repeating: "A", count: 100), translations: entries)
+    let rows = cache.recentCaptions(for: conversation)
+    #expect(rows.count == 12)
+    #expect(rows.map(\.id) == ConversationBlocks.make(conversation).suffix(12).reversed().map(\.id))
+    conversation.translations?[99].translated = "나"
+    #expect(cache.recentCaptions(for: conversation).first?.translation?.translated == "나")
+    conversation.transcript = "B" + conversation.transcript.dropFirst()
+    #expect(cache.recentCaptions(for: conversation).allSatisfy { $0.translation == nil })
+}

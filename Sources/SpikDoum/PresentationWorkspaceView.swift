@@ -2651,17 +2651,7 @@ struct PresentationWorkspaceView: View {
     }
 
     private var liveSelfCaptionCard: some View {
-        let latestBlocks: [ConversationBlock] = {
-            guard let convo = model.displayConversation else { return [] }
-            // Validate translations against the complete transcript before selecting recent rows.
-            let blocks = ConversationBlocks.make(convo)
-            var recent = Array(blocks.suffix(12).reversed())
-            if !recent.contains(where: { $0.translation != nil }),
-               let latestTranslated = blocks.last(where: { $0.translation != nil }) {
-                recent = [latestTranslated] + recent.prefix(11)
-            }
-            return recent
-        }()
+        let latestBlocks = model.presentationRenderCache.recentCaptions(for: model.displayConversation)
         let effectiveLiveHeight: CGFloat = max(
             CGFloat(liveCaptionSlotHeight),
             min(200, CGFloat(model.sttAppearance.latestFontSize) * 3.6 + 38)

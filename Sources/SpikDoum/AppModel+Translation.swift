@@ -140,6 +140,8 @@ extension AppModel {
                 } else {
                     let sourceShort = detectedSpec?.shortCode ?? LanguageCatalog.whisperLanguageParameter(for: self.language)
                     if self.settings.translation == .managed {
+                        let clock = ContinuousClock()
+                        var nextPreview = clock.now
                         translated = try await self.managedModels.translate(
                             cleanedSource,
                             source: sourceShort,
@@ -147,6 +149,9 @@ extension AppModel {
                             targetName: effectiveTarget.englishName,
                             onDelta: { [weak self] partial in
                                 guard let self, self.translationToken == token else { return }
+                                let now = clock.now
+                                guard now >= nextPreview else { return }
+                                nextPreview = now.advanced(by: .milliseconds(100))
                                 self.liveTranslation = partial
                             }
                         )

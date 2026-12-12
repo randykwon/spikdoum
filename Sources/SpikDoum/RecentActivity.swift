@@ -1,6 +1,6 @@
 import Foundation
 
-struct TranscriptSpan: Codable, Identifiable {
+struct TranscriptSpan: Codable, Identifiable, Equatable {
     var id = UUID()
     var date: Date
     var start: Int

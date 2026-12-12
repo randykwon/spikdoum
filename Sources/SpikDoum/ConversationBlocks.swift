@@ -24,15 +24,23 @@ enum ConversationBlocks {
 
     /// The displayed original uses exactly the same character range as its translation.
     static func make(_ conversation: Conversation) -> [ConversationBlock] {
+        make(conversation, captionLimit: nil)
+    }
+
+    static func recentCaptions(_ conversation: Conversation) -> [ConversationBlock] {
+        make(conversation, captionLimit: 12)
+    }
+
+    private static func make(_ conversation: Conversation, captionLimit: Int?) -> [ConversationBlock] {
         let transcript = conversation.transcript
         let kept = TranslationPolicy.retained(transcript: transcript, entries: conversation.translations ?? [])
-        let translations = kept.entries
+        let translations = kept.entries.suffix(captionLimit ?? kept.entries.count)
         let spans = conversation.transcriptSpans ?? []
         var blocks: [ConversationBlock] = []
-        var cursor = 0
+        var cursor = translations.first?.sourceStart ?? 0
         for entry in translations {
             guard let end = entry.sourceEnd else { continue }
-            let linked = spans.filter { $0.start < end && $0.end > cursor }
+            let linked = captionLimit != nil ? [] : spans.filter { $0.start < end && $0.end > cursor }
             blocks.append(ConversationBlock(id: "translation:\(entry.id)", ordinal: blocks.count + 1, start: cursor, end: end,
                                            text: entry.source, date: linked.last?.date,
                                            spans: linked, translation: entry))
@@ -69,6 +77,14 @@ enum ConversationBlocks {
                 blocks.append(ConversationBlock(id: "gap:\(cursor)", ordinal: blocks.count + 1, start: cursor, end: totalCount,
                                                text: text, date: nil, spans: []))
             }
+        }
+        if let captionLimit {
+            var recent = Array(blocks.suffix(captionLimit).reversed())
+            if !recent.contains(where: { $0.translation != nil }),
+               let completed = blocks.last(where: { $0.translation != nil }) {
+                recent = [completed] + recent.prefix(captionLimit - 1)
+            }
+            return recent
         }
         for advice in conversation.advice {
             guard !ConversationLinks.spans(for: advice, in: conversation).isEmpty,
