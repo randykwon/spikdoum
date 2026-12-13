@@ -99,40 +99,72 @@ private struct OverlayReader: View {
     @AppStorage("overlayCueFont") private var size = 28.0
     @AppStorage("overlayCueOpacity") private var opacity = 0.90
 
+    @State private var adjustingOpacity = false
+
+    private var transparency: Binding<Double> {
+        Binding(get: { ((1 - opacity) * 100).rounded() },
+                set: { opacity = 1 - min(100, max(0, $0.rounded())) / 100 })
+    }
+
+    private var opacityControls: some View {
+        HStack(spacing: 8) {
+            Text("배경 투명도 \(Int(transparency.wrappedValue))%").monospacedDigit()
+            Button { transparency.wrappedValue -= 1 } label: { Image(systemName: "minus.circle") }
+                .help("투명도 1% 줄이기")
+            Slider(value: transparency, in: 0...100)
+                .controlSize(.small)
+                .accessibilityLabel("배경 투명도")
+                .accessibilityValue("\(Int(transparency.wrappedValue))%")
+            Button { transparency.wrappedValue += 1 } label: { Image(systemName: "plus.circle") }
+                .help("투명도 1% 높이기")
+            Button("기본값") { opacity = 0.90 }
+            Button("완료") { adjustingOpacity = false }.foregroundStyle(.mint)
+        }
+        .padding(.horizontal, 6)
+    }
+
     var body: some View {
         let session = model.activePresentation
         let cards = model.presentationRenderCache.cards(for: session.notesMarkdown)
         let page = min(max(0, session.activeCardIndex), max(0, cards.count - 1))
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                HStack(spacing: 8) {
-                    Image(systemName: "arrow.up.and.down.and.arrow.left.and.right")
-                    if !cards.isEmpty {
-                        Text("\(page + 1)/\(cards.count)").monospacedDigit().foregroundStyle(.mint)
-                        Text(cards[page].title).lineLimit(1).truncationMode(.tail)
+        VStack(alignment: .leading, spacing: 4) {
+            Group {
+                if adjustingOpacity {
+                    opacityControls
+                } else {
+                    HStack(spacing: 10) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "arrow.up.and.down.and.arrow.left.and.right")
+                            if !cards.isEmpty {
+                                Text("\(page + 1)/\(cards.count)").monospacedDigit().foregroundStyle(.mint)
+                                Text(cards[page].title).lineLimit(1).truncationMode(.tail)
+                            }
+                            Spacer(minLength: 0)
+                            Text(model.cuePageStartedAt, style: .timer).monospacedDigit().fixedSize()
+                        }
+                        .padding(.horizontal, 8)
+                        .frame(height: 22)
+                        .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
+                        .overlay(PanelDragArea())
+                        .help("이 영역을 드래그해 다른 창이나 모니터 위로 이동")
+                        if NSScreen.screens.count > 1 {
+                            Button(action: moveScreen) { Image(systemName: "display.2") }
+                                .help("다음 모니터로 이동")
+                        }
+                        Button { size = max(18, size - 2) } label: { Image(systemName: "textformat.size.smaller") }
+                            .help("글자 작게")
+                        Button { size = min(48, size + 2) } label: { Image(systemName: "textformat.size.larger") }
+                            .help("글자 크게")
+                        Button { adjustingOpacity = true } label: {
+                            Image(systemName: "circle.lefthalf.filled")
+                        }.help("배경 투명도 변경")
+                        Button(action: close) { Image(systemName: "xmark.circle.fill") }.help("큐카드 닫기")
                     }
-                    Spacer(minLength: 0)
-                    Text(model.cuePageStartedAt, style: .timer).monospacedDigit().fixedSize()
                 }
-                .padding(.horizontal, 8)
-                .frame(height: 28)
-                .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
-                .overlay(PanelDragArea())
-                .help("이 영역을 드래그해 다른 창이나 모니터 위로 이동")
-                if NSScreen.screens.count > 1 {
-                    Button(action: moveScreen) { Image(systemName: "display.2") }
-                        .help("다음 모니터로 이동")
-                }
-                Button { size = max(18, size - 2) } label: { Image(systemName: "textformat.size.smaller") }
-                    .help("글자 작게")
-                Button { size = min(48, size + 2) } label: { Image(systemName: "textformat.size.larger") }
-                    .help("글자 크게")
-                Button { opacity = opacity > 0.95 ? 0.68 : (opacity < 0.8 ? 0.90 : 1) } label: {
-                    Image(systemName: "circle.lefthalf.filled")
-                }.help("배경 투명도 변경")
-                Button(action: close) { Image(systemName: "xmark.circle.fill") }.help("큐카드 닫기")
             }
-            .font(.system(size: 14, weight: .semibold))
+            .font(.system(size: 12, weight: .semibold))
+            .frame(height: 22)
+            .background(.black.opacity(0.55 * (1 - opacity)), in: RoundedRectangle(cornerRadius: 7))
             if cards.indices.contains(page) {
                 let card = cards[page]
                 let content = model.presentationRenderCache.formattedCard(for: card, in: session.notesMarkdown)
@@ -150,7 +182,8 @@ private struct OverlayReader: View {
         .buttonStyle(.plain)
         .allowsWindowActivationEvents()
         .foregroundStyle(.white)
-        .padding(14)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
         .background(Color(red: 0.055, green: 0.074, blue: 0.115).opacity(opacity), in: RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.22)))
         .environment(\.colorScheme, .dark)
@@ -166,7 +199,7 @@ private struct OverlaySentences: View {
     @State private var lines: [FocusedCueReader.Line] = []
 
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 4) {
             if lines.indices.contains(position) {
                 ScrollViewReader { proxy in
                     ScrollView {
@@ -185,7 +218,7 @@ private struct OverlaySentences: View {
             } else {
                 Text("이 페이지에 읽을 문장이 없습니다.").frame(maxHeight: .infinity)
             }
-            HStack(spacing: 12) {
+            HStack(spacing: 6) {
                 Button {
                     if sync.isEnabled { sync.refreshNow() } else { sync.setEnabled(true) }
                 } label: {
@@ -193,19 +226,38 @@ private struct OverlaySentences: View {
                           systemImage: "link")
                         .foregroundStyle(sync.isEnabled && sync.connectedApp != nil ? Color.mint : .secondary)
                 }
-                Spacer()
+                Spacer(minLength: 0)
+                if lines.count > 1 {
+                    jump("처음", to: 0)
+                    if lines.count > 2 { jump("중간", to: (lines.count - 1) / 2) }
+                    jump("끝", to: lines.count - 1)
+                }
+                Spacer(minLength: 0)
                 if !lines.isEmpty {
                     Button("이전", systemImage: "chevron.left") { position -= 1 }.disabled(position <= 0)
-                    Text("\(position + 1) / \(lines.count)").monospacedDigit()
+                    Text("\(position + 1)/\(lines.count)").monospacedDigit()
                     Button("다음", systemImage: "chevron.right") { position += 1 }.disabled(position + 1 >= lines.count)
                 }
             }
-            .font(.system(size: 14, weight: .medium))
+            .font(.system(size: 12, weight: .medium))
+            .lineLimit(1)
+            .frame(height: 20)
+            .background(.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 6))
         }
         .onChange(of: content.blocks, initial: true) { _, blocks in
             lines = FocusedCueReader.sentences(blocks, filter: filter)
             if position >= lines.count { position = max(0, lines.count - 1) }
         }
+    }
+
+    private func jump(_ label: String, to target: Int) -> some View {
+        Button { position = target } label: {
+            Text(label)
+                .frame(minWidth: 32, minHeight: 20)
+                .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
+        }
+        .disabled(position == target)
+        .help("\(target + 1)번째 문장으로 이동")
     }
 
     private func sentence(_ index: Int) -> some View {
