@@ -227,7 +227,8 @@ private struct OverlayReader: View {
         .allowsWindowActivationEvents()
         .foregroundStyle(.white)
         .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .padding(.top, 6)
+        .padding(.bottom, 4)
         .background(Color(red: 0.055, green: 0.074, blue: 0.115).opacity(opacity), in: RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.22)))
         .environment(\.colorScheme, .dark)
@@ -337,6 +338,7 @@ private struct KoreanSentenceColumn: View {
 }
 
 private struct OverlaySentences: View {
+    private let footerHeight: CGFloat = 22
     let content: CueCardFormattedContent
     let filter: CueCardLanguageFilter
     let size: CGFloat
@@ -350,7 +352,7 @@ private struct OverlaySentences: View {
     @State private var notes: OverlayKoreanNotes?
 
     var body: some View {
-        VStack(spacing: 4) {
+        VStack(spacing: 2) {
             if lines.indices.contains(position) {
                 GeometryReader { geometry in
                     HStack(spacing: 8) {
@@ -371,7 +373,7 @@ private struct OverlaySentences: View {
             .frame(maxWidth: .infinity)
             .font(.system(size: 12, weight: .medium))
             .lineLimit(1)
-            .frame(height: 28)
+            .frame(height: footerHeight)
             .background(.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 6))
         }
         .onChange(of: content.blocks, initial: true) { _, blocks in
@@ -388,7 +390,7 @@ private struct OverlaySentences: View {
             } label: {
                 Image(systemName: "link")
                     .foregroundStyle(sync.isEnabled && sync.connectedApp != nil ? Color.mint : .secondary)
-                    .frame(width: 22, height: 28).contentShape(Rectangle())
+                    .frame(width: 22, height: footerHeight).contentShape(Rectangle())
             }
             .help(sync.isEnabled ? sync.statusLabel : "PPT 연동 켜기")
             pageButton(-1, compact: compact)
@@ -402,7 +404,7 @@ private struct OverlaySentences: View {
             if !lines.isEmpty {
                 Divider().frame(height: 16)
                 Button { position -= 1 } label: {
-                    Image(systemName: "chevron.left").frame(width: 26, height: 28)
+                    Image(systemName: "chevron.left").frame(width: 26, height: footerHeight)
                         .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
                         .contentShape(Rectangle())
                 }
@@ -414,8 +416,8 @@ private struct OverlaySentences: View {
                         Text(compact ? "다음" : "다음 문장")
                         Image(systemName: "chevron.right")
                     }
-                    .font(.system(size: 14, weight: .bold))
-                    .frame(width: compact ? 62 : 104, height: 28)
+                    .font(.system(size: 13, weight: .bold))
+                    .frame(width: compact ? 62 : 104, height: footerHeight)
                     .background(Color.indigo, in: RoundedRectangle(cornerRadius: 7))
                     .contentShape(Rectangle())
                 }
@@ -433,7 +435,7 @@ private struct OverlaySentences: View {
                 Image(systemName: direction < 0 ? "backward.end.fill" : "forward.end.fill")
                 if !compact { Text(name) }
             }
-            .frame(width: compact ? 30 : 86, height: 28)
+            .frame(width: compact ? 30 : 86, height: footerHeight)
             .background(Color.teal.opacity(0.34), in: RoundedRectangle(cornerRadius: 6))
             .contentShape(Rectangle())
         }
@@ -462,7 +464,7 @@ private struct OverlaySentences: View {
     private func jump(_ label: String, to target: Int) -> some View {
         Button { position = target } label: {
             Text(label)
-                .frame(minWidth: 32, minHeight: 20)
+                .frame(minWidth: 32, minHeight: footerHeight)
                 .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
         }
         .disabled(position == target)
