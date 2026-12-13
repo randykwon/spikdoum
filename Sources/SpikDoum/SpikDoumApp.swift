@@ -590,6 +590,7 @@ struct ContentView: View {
                     }
                     .help(model.sttStatus)
 
+                    IndependentTimerButton(timer: model.independentTimer)
                     KnowledgeBankToolbarButton(
                         bank: model.knowledgeBank,
                         linkedCount: model.linkedKnowledgeDocumentIDs.count
@@ -1377,6 +1378,7 @@ struct ContentView: View {
 
     private var collapsedTopHeaderBar: some View {
         HStack(spacing: 8) {
+            IndependentTimerButton(timer: model.independentTimer)
             Button {
                 withAnimation(.easeInOut(duration: 0.18)) { model.topHeaderCollapsed = false }
             } label: {

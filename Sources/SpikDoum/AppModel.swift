@@ -54,6 +54,7 @@ final class AppModel: ObservableObject {
     @Published var showingStoryBank = false
     let liveSTT = LiveSTTDisplayStore()
     let presentationClock = PresentationClockStore()
+    let independentTimer = IndependentTimer()
     let presentationRenderCache = PresentationRenderCache()
     let interviewAnswerTimer = InterviewAnswerTimerStore()
     let interviewLiveTurn = InterviewLiveTurnStore()
