@@ -5,6 +5,7 @@ struct PresentationWorkspaceView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var pptSync: PPTSlideSyncMonitor
     @Environment(\.openWindow) private var openWindow
+    @State private var referenceTab: CueCardReadabilityFormatter.ReferenceKind?
     @State private var editingNotes = false
     @State private var rightTab: RightCompanionTab = .checklist
     @State private var selectedCategory: SignpostingCategory = .opening
@@ -150,11 +151,22 @@ struct PresentationWorkspaceView: View {
                     .layoutPriority(1)
             }
         }
+        .overlay(alignment: .trailing) {
+            if referenceTab != nil {
+                CueReferencePanel(cache: model.presentationRenderCache, markdown: session.notesMarkdown,
+                                  current: activeIndex, selection: $referenceTab)
+                    .frame(maxWidth: 395, maxHeight: .infinity)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+                    .shadow(color: .black.opacity(0.16), radius: 10, x: -4)
+                    .padding(6)
+            }
+        }
         .onChange(of: activeCard?.index, initial: true) { _, _ in
             model.cuePageStartedAt = Date()
         }
         .onChange(of: model.selectedID) { _, _ in
             model.cuePageStartedAt = Date()
+            referenceTab = nil
         }
         .onAppear {
             model.ensurePresentationSession()
@@ -1616,8 +1628,8 @@ struct PresentationWorkspaceView: View {
                                     .id("cue-card-scroll-top")
                                 if visibleBlocks.isEmpty && formatted.stageNotes.isEmpty && formatted.slidePreviewNotes.isEmpty {
                                     VStack(alignment: .leading, spacing: 8) {
-                                        if formatted.blocks.isEmpty && !formatted.anticipatedQuestions.isEmpty {
-                                            Text("아래 예상 질문을 펼쳐 확인하세요.")
+                                        if formatted.blocks.isEmpty && (!formatted.anticipatedQuestions.isEmpty || !formatted.abbreviations.isEmpty) {
+                                            Text("하단의 예상 질문 또는 약어 설명을 열어 확인하세요.")
                                                 .foregroundStyle(.secondary)
                                         } else {
                                             Text(formatted.blocks.isEmpty ? "이 큐카드에 아직 내용이 없습니다." : "선택한 언어 필터에 해당하는 문장이 없습니다.")
@@ -1731,15 +1743,14 @@ struct PresentationWorkspaceView: View {
                     }
                     }
 
-                    if !formatted.anticipatedQuestions.isEmpty && quickEditingCardIndex != card.index {
-                        Divider()
-                        AnticipatedQuestionsView(lines: formatted.anticipatedQuestions)
-                            .id(card.id)
-                            .padding(.horizontal, spacing.cardPadding)
-                            .padding(.vertical, 6)
-                    }
                     Divider()
                     HStack(spacing: 8) {
+                        Button("예상 질문", systemImage: "questionmark.bubble") { referenceTab = .questions }
+                            .keyboardShortcut("f", modifiers: [.command, .option])
+                            .help("전체 카드에서 예상 질문 검색 (⌥⌘F)")
+                        Button("약어 설명", systemImage: "book") { referenceTab = .abbreviations }
+                            .help("전체 카드에서 약어 검색")
+                        Spacer(minLength: 0)
                         Label("현재 페이지", systemImage: "stopwatch")
                             .font(.callout.weight(.medium))
                             .foregroundStyle(.secondary)
@@ -1748,10 +1759,10 @@ struct PresentationWorkspaceView: View {
                             .monospacedDigit()
                             .foregroundStyle(.purple)
                             .fixedSize()
+                            .help("페이지를 이동할 때마다 경과 시간이 0초부터 다시 시작됩니다.")
                     }
-                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 12)
                     .padding(.vertical, 5)
-                    .help("페이지를 이동할 때마다 경과 시간이 0초부터 다시 시작됩니다.")
                 }
                 .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
                 .layoutPriority(1)
@@ -3443,32 +3454,5 @@ struct PresentationWorkspaceView: View {
         let s = total % 60
         if h > 0 { return String(format: "%d:%02d:%02d", h, m, s) }
         return String(format: "%02d:%02d", m, s)
-    }
-}
-
-private struct AnticipatedQuestionsView: View {
-    let lines: [String]
-    @State private var expanded = false
-
-    var body: some View {
-        DisclosureGroup(isExpanded: $expanded) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(lines.indices, id: \.self) { index in
-                        Text(lines[index])
-                            .font(.system(size: 17, weight: .medium))
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-                .padding(10)
-            }
-            .frame(maxHeight: 160)
-            .background(Color.indigo.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
-        } label: {
-            Label("예상 질문", systemImage: "questionmark.bubble")
-                .font(.headline)
-                .foregroundStyle(.indigo)
-        }
     }
 }

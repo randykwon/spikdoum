@@ -122,6 +122,7 @@ struct CueCardFormattedContent: Equatable, Sendable {
     var slidePreviewNotes: [String]
     var stageNotes: [String]
     var anticipatedQuestions: [String] = []
+    var abbreviations: [String] = []
     var isBilingual: Bool
     var estimatedReadSeconds: Int
 
@@ -176,40 +177,68 @@ enum CueCardReadabilityFormatter {
         "summary", "closing", "demo", "q&a", "qa", "notes", "speaker notes"
     ]
 
-    // An empty payload starts a section. Inline labels only apply to that line.
-    static func questionPayload(_ line: String) -> String? {
-        let label = #"(?i)^(?:#{2,}\s*)?(?:\[|【)?\s*(?:예상\s*(?:질문|질의응답|Q&A)|anticipated questions?|expected questions?|potential questions?|Q&A)(?:\s*및\s*답변)?(?:\s*\d+)?\s*(?:[\]】]\s*[:：]?|[:：]|$)\s*"#
-        let plain = line.replacingOccurrences(of: "**", with: "")
-        guard let prefix = plain.range(of: label, options: .regularExpression) else { return nil }
-        return String(plain[prefix.upperBound...])
+    enum ReferenceKind: String, CaseIterable {
+        case questions = "예상 질문"
+        case abbreviations = "약어 설명"
+
+        var pattern: String {
+            switch self {
+            case .questions:
+                return #"(?:예상\s*(?:질문|질의응답|Q&A)|anticipated questions?|expected questions?|potential questions?|Q&A)(?:\s*및\s*답변)?(?:\s*\d+)?"#
+            case .abbreviations:
+                return #"(?:약어\s*설명|약어|abbreviations?|acronyms?)"#
+            }
+        }
     }
 
-    private struct QuestionSection {
-        var lines: [String] = []
-        var active = false
+    static func referenceHeading(_ line: String) -> (ReferenceKind, String)? {
+        let plain = line.replacingOccurrences(of: "**", with: "")
+        for kind in ReferenceKind.allCases {
+            let label = #"(?i)^(?:#{2,}\s*)?(?:\[|【)?\s*"# + kind.pattern
+                + #"(?:\s*\|\s*"# + kind.pattern + #")?\s*(?:[\]】]\s*[:：]?|[:：]|$)\s*"#
+            if let prefix = plain.range(of: label, options: .regularExpression) {
+                return (kind, String(plain[prefix.upperBound...]))
+            }
+        }
+        return nil
+    }
+
+    private struct ReferenceSections {
+        var questions: [String] = []
+        var abbreviations: [String] = []
+        var active: ReferenceKind?
         var awaitingAnswer = false
 
+        mutating func append(_ line: String, to kind: ReferenceKind) {
+            switch kind {
+            case .questions: questions.append(line)
+            case .abbreviations: abbreviations.append(line)
+            }
+        }
+
         mutating func consume(_ line: String) -> Bool {
-            if let payload = questionPayload(line) {
-                active = payload.isEmpty
-                awaitingAnswer = !active
-                if !active { lines.append(payload) }
+            if let (kind, payload) = referenceHeading(line) {
+                active = payload.isEmpty ? kind : nil
+                awaitingAnswer = kind == .questions && !payload.isEmpty
+                if !payload.isEmpty { append(payload, to: kind) }
                 return true
             }
             if awaitingAnswer {
                 awaitingAnswer = false
                 if line.range(of: #"(?i)^(?:\*\*)?(?:답변|예상 답변|모범 답변|A|Answer)\s*[.：:]"#, options: .regularExpression) != nil {
-                    lines.append(line)
+                    questions.append(line)
                     return true
                 }
             }
-            guard active else { return false }
+            guard let kind = active else { return false }
             let heading = parseSectionHeader(line) ?? line
-            if sectionKeywords.contains(heading.lowercased()) || line.hasPrefix("슬라이드 화면:") {
-                active = false
+            if heading.components(separatedBy: "|").contains(where: {
+                sectionKeywords.contains($0.trimmingCharacters(in: .whitespaces).lowercased())
+            }) || line.hasPrefix("슬라이드 화면:") {
+                active = nil
                 return false
             }
-            lines.append(line)
+            append(line, to: kind)
             return true
         }
     }
@@ -221,7 +250,7 @@ enum CueCardReadabilityFormatter {
         var hasEnglish = false
         var activeSectionLang: CueCardScriptLanguage = .neutral
 
-        var questions = QuestionSection()
+        var references = ReferenceSections()
         for (rawIdx, rawLine) in card.lines.enumerated() {
             let stripped = stripLeadingBullet(rawLine)
             guard !stripped.isEmpty else { continue }
@@ -232,7 +261,7 @@ enum CueCardReadabilityFormatter {
                 continue
             }
 
-            if questions.consume(stripped) { continue }
+            if references.consume(stripped) { continue }
 
             // 2. Section subheader line (e.g. `[English Script]`, `[한국어 대본]`, `핵심 포인트:`)
             if let headerTitle = parseSectionHeader(stripped) {
@@ -268,12 +297,12 @@ enum CueCardReadabilityFormatter {
 
         var slidePreviewNotes: [String] = []
         var stageNotes: [String] = []
-        questions.active = false
-        questions.awaitingAnswer = false
+        references.active = nil
+        references.awaitingAnswer = false
         for rawNote in card.nativeNotes {
             let trimmed = rawNote.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
-            if questions.consume(stripLeadingBullet(trimmed)) { continue }
+            if references.consume(stripLeadingBullet(trimmed)) { continue }
             if trimmed.hasPrefix("슬라이드 화면:") {
                 let payload = trimmed.dropFirst("슬라이드 화면:".count).trimmingCharacters(in: .whitespacesAndNewlines)
                 if !payload.isEmpty { slidePreviewNotes.append(payload) }
@@ -289,7 +318,8 @@ enum CueCardReadabilityFormatter {
             blocks: blocks,
             slidePreviewNotes: slidePreviewNotes,
             stageNotes: stageNotes,
-            anticipatedQuestions: questions.lines,
+            anticipatedQuestions: references.questions,
+            abbreviations: references.abbreviations,
             isBilingual: hasKorean && hasEnglish,
             estimatedReadSeconds: estimatedSeconds
         )

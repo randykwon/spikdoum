@@ -301,9 +301,9 @@ enum PresentationNotesParser {
                 flush()
                 continue
             }
-            let questionSection = trimmed.hasPrefix("##") && (currentTitle != nil || !currentBody.isEmpty)
-                && CueCardReadabilityFormatter.questionPayload(trimmed) != nil
-            if trimmed.hasPrefix("#") && !questionSection {
+            let referenceSection = trimmed.hasPrefix("##") && (currentTitle != nil || !currentBody.isEmpty)
+                && CueCardReadabilityFormatter.referenceHeading(trimmed) != nil
+            if trimmed.hasPrefix("#") && !referenceSection {
                 flush()
                 let headingBody = trimmed.drop(while: { $0 == "#" || $0 == " " }).trimmingCharacters(in: .whitespaces)
                 let parsed = parseHeading(headingBody)
@@ -448,9 +448,9 @@ enum PresentationNotesParser {
                 flushSection()
                 continue
             }
-            let questionSection = trimmed.hasPrefix("##") && (curHeading != nil || hasContent)
-                && CueCardReadabilityFormatter.questionPayload(trimmed) != nil
-            if trimmed.hasPrefix("#") && !questionSection {
+            let referenceSection = trimmed.hasPrefix("##") && (curHeading != nil || hasContent)
+                && CueCardReadabilityFormatter.referenceHeading(trimmed) != nil
+            if trimmed.hasPrefix("#") && !referenceSection {
                 flushSection()
                 curHeading = line
             } else {
