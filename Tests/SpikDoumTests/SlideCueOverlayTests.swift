@@ -1,0 +1,67 @@
+import AppKit
+import Testing
+@testable import SpikDoum
+
+@Test func slideCueMatchesAndRejectsAmbiguousLabels() {
+    let region = SlideTextRegion(text: "Market Expansion", box: CGRect(x: 0.1, y: 0.7, width: 0.3, height: 0.1))
+    let other = SlideTextRegion(text: "Revenue Growth", box: CGRect(x: 0.1, y: 0.4, width: 0.3, height: 0.1))
+    let scripts = ["We will discuss market expansion.", "Revenue growth is accelerating.", "Welcome everyone."]
+    let result = SlideTextRegion.match(scripts, regions: [other, region])
+    #expect(result[0] == region)
+    #expect(result[1] == other)
+    #expect(result[2] == nil)
+    #expect(SlideTextRegion.match(scripts, regions: [region, region]).isEmpty)
+    #expect(SlideTextRegion.match(["25 examples"], regions: [.init(text: "25", box: .zero)]).isEmpty)
+}
+
+@Test func slideCueCoordinatesAndCollisions() {
+    let frame = SlidePinLayout.screenFrame(CGRect(x: -1280, y: 100, width: 1280, height: 720), primaryHeight: 1080)
+    #expect(frame.minY == 260)
+    let point = CGPoint(x: 0.5, y: 0.5)
+    let first = SlidePinLayout.pin(point, frame: frame, occupied: [])
+    #expect(first.midX == -640 && first.midY == 620)
+    let next = SlidePinLayout.pin(point, frame: frame, occupied: [first])
+    #expect(!first.intersects(next))
+    #expect(frame.contains(SlidePinLayout.pin(.zero, frame: frame, occupied: [])))
+}
+
+@MainActor
+@Test func slideCueStablePinsAndPerRunChecks() throws {
+    let card = try #require(PresentationNotesParser.parse("""
+    # 발표
+    Welcome again. Welcome again.
+    [예상 질문 | Anticipated Questions]
+    Why?
+    """).first)
+    let items = SlideCueItem.items(card: card, content: CueCardReadabilityFormatter.format(card), filter: .all)
+    try #require(items.count == 2)
+    #expect(items[0].id != items[1].id)
+    var session = PresentationSession()
+    session.slideCuePins = [items[0].id: CGPoint(x: 0.45, y: 0.6)]
+    session.checkedSlideCues = [items[0].id]
+    let saved = try JSONDecoder().decode(PresentationSession.self, from: JSONEncoder().encode(session))
+    #expect(saved.slideCuePins == session.slideCuePins)
+    #expect(saved.checkedSlideCues == session.checkedSlideCues)
+    #expect(saved.clonedForNewRun().checkedSlideCues == nil)
+    #expect(saved.clonedForNewRun().slideCuePins == saved.slideCuePins)
+}
+
+@MainActor
+@Test func slideCueVisionReadsRenderedSlide() throws {
+    let rep = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1000, pixelsHigh: 600,
+                                           bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                           colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+    let context = try #require(NSGraphicsContext(bitmapImageRep: rep))
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = context
+    NSColor.white.setFill()
+    NSRect(x: 0, y: 0, width: 1000, height: 600).fill()
+    ("Market Expansion" as NSString).draw(at: .init(x: 100, y: 420),
+        withAttributes: [.font: NSFont.systemFont(ofSize: 52), .foregroundColor: NSColor.black])
+    NSGraphicsContext.restoreGraphicsState()
+    let image = try #require(rep.cgImage)
+    let regions = try SlideTextRegion.recognize(image)
+    let match = try #require(SlideTextRegion.match(["We plan market expansion."], regions: regions)[0])
+    #expect(match.box.midY > 0.5)
+    #expect(match.box.minX < 0.2)
+}
