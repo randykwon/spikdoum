@@ -931,33 +931,7 @@ struct PresentationWorkspaceView: View {
                 .frame(width: 220)
                 .controlSize(.small)
 
-                if let linkedName = session.linkedDeckName, !linkedName.isEmpty {
-                    HStack(spacing: 4) {
-                        Image(systemName: "link.circle.fill")
-                            .font(.caption2)
-                            .foregroundStyle(.indigo)
-                        Text(linkedName)
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .frame(maxWidth: 160, alignment: .leading)
-                        if pptSync.isImportingNotes {
-                            ProgressView().controlSize(.mini).scaleEffect(0.7)
-                        } else {
-                            Button {
-                                Task { await model.syncLinkedPPTNotes(force: true) }
-                            } label: {
-                                Image(systemName: "arrow.clockwise")
-                                    .font(.caption2)
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(.indigo)
-                            .help("연결된 PPT 메모 다시 동기화")
-                        }
-                    }
-                    .padding(.horizontal, 7).padding(.vertical, 3)
-                    .background(Color.indigo.opacity(0.08), in: Capsule())
-                }
+                PPTQuickReloadButton(model: model, sync: pptSync, editingCard: quickEditingCardIndex != nil)
 
                 Spacer()
 

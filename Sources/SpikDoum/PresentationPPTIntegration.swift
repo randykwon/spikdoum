@@ -1563,6 +1563,35 @@ final class PPTSlideSyncMonitor: ObservableObject {
         var usedLiveMemoryNotes: Bool
     }
 
+    // A linked file can be refreshed without launching PowerPoint or querying an unrelated open deck.
+    nonisolated static func reloadLinkedDeck(path: String?, name: String?, page: Int) async -> Result<LinkedDeckFetchResult, CloudFailure> {
+        if let path, path.hasPrefix("/"), path.lowercased().hasSuffix(".pptx") {
+            let url = URL(fileURLWithPath: path)
+            guard FileManager.default.isReadableFile(atPath: path) else {
+                return .failure(CloudFailure(message: "연결된 파일 ‘\(url.lastPathComponent)’을 열 수 없습니다. PPTX 가져오기에서 파일을 다시 선택하세요."))
+            }
+            do {
+                let slides = try PPTXSlideImporter.importPPTX(from: url)
+                let snapshot = PPTSlideSnapshot(appName: "PowerPoint", presentationName: name ?? url.lastPathComponent,
+                                                currentSlide: page, totalSlides: slides.count,
+                                                isSlideShowRunning: false, screenMode: .normal, presentationPath: path)
+                return .success(LinkedDeckFetchResult(snapshot: snapshot, slides: slides, usedLiveMemoryNotes: false))
+            } catch {
+                return .failure(CloudFailure(message: error.localizedDescription))
+            }
+        }
+        guard let snapshot = await queryActiveSnapshot() else {
+            return .failure(CloudFailure(message: "발표 자료를 열거나 PPTX 파일을 가져와 주세요."))
+        }
+        if let path, !path.isEmpty, snapshot.presentationPath != path {
+            return .failure(CloudFailure(message: "열린 자료가 연결된 PPT와 다릅니다. 연결된 발표 자료를 열어 주세요."))
+        }
+        if (path ?? "").isEmpty, let name, !name.isEmpty, name != snapshot.presentationName {
+            return .failure(CloudFailure(message: "연결된 발표 자료 ‘\(name)’을 열어 주세요."))
+        }
+        return await fetchActivePresentationSlides(preferredSnapshot: snapshot)
+    }
+
     /// Fetches all slides and up-to-date presenter notes from the active PowerPoint or Keynote presentation.
     /// Uses a fast hybrid path: parses the local `.pptx` (for accurate slide titles & screen bullets) AND overlays
     /// live PowerPoint/Keynote presenter notes (so even unsaved note edits, OneDrive decks, and Keynote work seamlessly).

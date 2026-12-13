@@ -697,7 +697,7 @@ extension AppModel {
         return String(hash, radix: 16)
     }
 
-    private func canAutoReplacePresentationNotes(for session: PresentationSession) -> Bool {
+    func canAutoReplacePresentationNotes(for session: PresentationSession) -> Bool {
         let trimmed = session.notesMarkdown.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return true }
         if trimmed == PresentationSession.starterTemplate.trimmingCharacters(in: .whitespacesAndNewlines) { return true }
@@ -739,14 +739,31 @@ extension AppModel {
     func syncLinkedPPTNotes(
         snapshot: PPTSlideSnapshot? = nil,
         force: Bool = true,
-        silentIfUnchanged: Bool = false
+        silentIfUnchanged: Bool = false,
+        quickReload: Bool = false
     ) async {
-        guard current?.archivedAt == nil, !pptSlideSync.isImportingNotes else { return }
+        guard current?.archivedAt == nil, !pptSlideSync.isImportingNotes, !pptSlideSync.isExportingNotes else { return }
+        let target = selectedID
+        let original = activePresentation
+        if quickReload { pptAutoPushTask?.cancel() }
         pptSlideSync.isImportingNotes = true
         presentationError = nil
         defer { pptSlideSync.isImportingNotes = false }
 
-        let outcome = await PPTSlideSyncMonitor.fetchActivePresentationSlides(preferredSnapshot: snapshot)
+        let outcome: Result<PPTSlideSyncMonitor.LinkedDeckFetchResult, CloudFailure>
+        if quickReload {
+            outcome = await PPTSlideSyncMonitor.reloadLinkedDeck(
+                path: original.linkedDeckPath, name: original.linkedDeckName, page: original.activeCardIndex + 1
+            )
+        } else {
+            outcome = await PPTSlideSyncMonitor.fetchActivePresentationSlides(preferredSnapshot: snapshot)
+        }
+        guard target == selectedID, current?.archivedAt == nil else { return }
+        guard activePresentation.notesMarkdown == original.notesMarkdown,
+              activePresentation.linkedDeckPath == original.linkedDeckPath else {
+            if force { presentationError = "가져오는 동안 대본이 변경되어 새로고침을 중단했습니다." }
+            return
+        }
         switch outcome {
         case .success(let fetched):
             let session = activePresentation
@@ -762,7 +779,8 @@ extension AppModel {
             let sameDeck = (session.linkedDeckName == deckName)
                 || (deckPath != nil && session.linkedDeckPath == deckPath)
             let notesChanged = (session.linkedDeckNotesHash != newHash) || (session.notesMarkdown != markdown)
-            let targetCardIndex = min(max(0, fetched.snapshot.currentSlide - 1), max(0, fetched.slides.count - 1))
+            let requestedIndex = quickReload && sameDeck ? session.activeCardIndex : fetched.snapshot.currentSlide - 1
+            let targetCardIndex = min(max(0, requestedIndex), max(0, fetched.slides.count - 1))
 
             if !force && sameDeck && !notesChanged {
                 if session.activeCardIndex != targetCardIndex {
@@ -802,6 +820,11 @@ extension AppModel {
             let sourceTag = fetched.usedLiveMemoryNotes ? "실시간 PPT 메모" : "PPTX 파일"
             presetNotice = "\(fetched.snapshot.appName) ‘\(deckName)’ \(sourceTag) \(fetched.slides.count)장 자동 동기화 완료 (발표자 메모 \(notesCount)장)"
 
+            if quickReload {
+                syncSlidePreviewDeckHints()
+                presetNotice = "‘\(deckName)’ \(fetched.slides.count)장 · \(notesChanged ? "새로고침 완료" : "이미 최신 버전입니다")"
+                return
+            }
             if activePresentation.checklist.isEmpty && !fetched.slides.isEmpty {
                 Task { [weak self] in
                     await self?.recommendPresentationAids()
