@@ -19,6 +19,7 @@ final class SlideCueOverlay: ObservableObject {
     private var control: NSPanel?
     private var badges: [Int: NSPanel] = [:]
     private var tip: NSPanel?
+    private var highlight: NSPanel?
     private var placement: NSPanel?
     private var hovered: Int?
     private var frame = CGRect.zero
@@ -67,6 +68,10 @@ final class SlideCueOverlay: ObservableObject {
         control = nil
         visible = false
         model = nil
+        items = []
+        matches = [:]
+        checked = []
+        pins = [:]
         activeID = nil
         frame = .zero
         manualScreen = false
@@ -199,10 +204,7 @@ final class SlideCueOverlay: ObservableObject {
                 let image = try await SCScreenshotManager.captureImage(
                     contentFilter: SCContentFilter(desktopIndependentWindow: window), configuration: config)
                 try Task.checkCancellation()
-                let result = try await Task.detached(priority: .userInitiated) {
-                    let regions = try SlideTextRegion.recognize(image)
-                    return SlideTextRegion.match(scripts, regions: regions)
-                }.value
+                let result = try await SlideCueRecognizer.shared.match(scripts, image: image)
                 guard !Task.isCancelled, let self, self.generation == token else { return }
                 matches = result
                 status = "자동 연결 \(result.count)/\(scripts.count) · 위치를 직접 조정할 수 있습니다."
@@ -268,6 +270,8 @@ final class SlideCueOverlay: ObservableObject {
     private func clearMarkers() {
         for window in badges.values { window.close() }
         badges.removeAll()
+        highlight?.close()
+        highlight = nil
         tip?.close()
         tip = nil
         hovered = nil
@@ -320,10 +324,27 @@ final class SlideCueOverlay: ObservableObject {
             }
         if hovered == index { return }
         hovered = index
+        highlight?.close()
+        highlight = nil
         tip?.close()
         tip = nil
         guard let index, let badge = badges[index], items.indices.contains(index) else { return }
         let item = items[index]
+        if pins[item.id] == nil, let box = matches[index]?.box {
+            let target = CGRect(x: frame.minX + box.minX * frame.width, y: frame.minY + box.minY * frame.height,
+                                width: box.width * frame.width, height: box.height * frame.height).insetBy(dx: -3, dy: -3)
+            let outline = panel(size: target.size)
+            outline.ignoresMouseEvents = true
+            outline.setFrame(target, display: false)
+            let border = NSView(frame: CGRect(origin: .zero, size: target.size))
+            border.wantsLayer = true
+            border.layer?.borderWidth = 2
+            border.layer?.borderColor = NSColor.systemTeal.cgColor
+            border.layer?.cornerRadius = 5
+            outline.contentView = border
+            highlight = outline
+            outline.orderFrontRegardless()
+        }
         let width = min(430, frame.width - 16)
         let content = VStack(alignment: .leading, spacing: 6) {
             Text("\(index + 1) · 번호 클릭으로 완료 / 취소").font(.caption.bold()).foregroundStyle(.mint)

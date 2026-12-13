@@ -6,6 +6,8 @@ struct SlideCueControls: View {
     @ObservedObject var sync: PPTSlideSyncMonitor
     @AppStorage("presentationCueCardLanguageFilterV1") private var language = CueCardLanguageFilter.all.rawValue
 
+    @State private var warnBeforeNext = false
+
     private struct Page: Equatable {
         let card: PresentationCueCard?
         let language: String
@@ -52,6 +54,15 @@ struct SlideCueControls: View {
             }
             .controlSize(.small)
             Text(controller.status).font(.caption).foregroundStyle(.secondary)
+            if warnBeforeNext && count < controller.items.count {
+                HStack {
+                    Text("미완료 \(controller.items.count - count)개").foregroundStyle(.orange)
+                    Spacer()
+                    Button("계속 발표") { warnBeforeNext = false }
+                    Button("넘기기") { warnBeforeNext = false; go(index + 1) }
+                }
+                .controlSize(.small)
+            }
             if let placing = controller.placing {
                 HStack {
                     Text("\(placing + 1)번 위치를 슬라이드에서 클릭하세요.").foregroundStyle(.mint)
@@ -87,7 +98,10 @@ struct SlideCueControls: View {
                 Button("이전", systemImage: "chevron.left") { go(index - 1) }
                     .disabled(index == 0 || sync.isSendingCommand)
                 Text("\(cards.isEmpty ? 0 : index + 1)/\(cards.count)").monospacedDigit()
-                Button("다음", systemImage: "chevron.right") { go(index + 1) }
+                Button("다음", systemImage: "chevron.right") {
+                    if count < controller.items.count { warnBeforeNext = true }
+                    else { go(index + 1) }
+                }
                     .disabled(index + 1 >= cards.count || sync.isSendingCommand)
                 Spacer()
                 Button("이 페이지 체크 초기화") { controller.resetChecks() }.disabled(count == 0)
@@ -102,6 +116,7 @@ struct SlideCueControls: View {
         .environment(\.colorScheme, .dark)
         .allowsWindowActivationEvents()
         .onChange(of: page, initial: true) { _, newPage in
+            warnBeforeNext = false
             guard let card = newPage.card else { controller.load(page: 0, items: []); return }
             let content = model.presentationRenderCache.formattedCard(for: card, in: session.notesMarkdown)
             var filter = CueCardLanguageFilter(rawValue: newPage.language) ?? .all

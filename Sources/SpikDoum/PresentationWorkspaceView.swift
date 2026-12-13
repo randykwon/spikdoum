@@ -222,7 +222,7 @@ struct PresentationWorkspaceView: View {
 
     private var floatingCueButton: some View {
         Button {
-            cueOverlay.toggle(model: model, positions: readingPositions)
+            cueOverlay.toggle(model: model, positions: readingPositions, direct: directCues)
         } label: {
             Label(cueOverlay.visible ? "플로팅 닫기" : "플로팅 큐카드", systemImage: cueOverlay.visible ? "pip.exit" : "pip.enter")
                 .font(.callout.weight(.semibold))

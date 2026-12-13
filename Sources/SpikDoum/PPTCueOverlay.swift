@@ -40,10 +40,11 @@ final class PPTCueOverlay: ObservableObject {
         window.sharingType = .none
     }
 
-    func toggle(model: AppModel, positions: CueReadingPositions) {
+    func toggle(model: AppModel, positions: CueReadingPositions, direct: SlideCueOverlay) {
         if visible { close(); return }
         let window = Self.makePanel()
         let content = OverlayReader(model: model, sync: model.pptSlideSync, positions: positions,
+                                    openDirect: { [weak direct] in direct?.toggle(model) },
                                     openReferences: { [weak self] in self?.references.show(model: model) },
                                     moveScreen: { [weak self] in self?.moveToNextScreen() },
                                     close: { [weak self] in self?.close() })
@@ -99,6 +100,7 @@ private struct OverlayReader: View {
     @ObservedObject var model: AppModel
     @ObservedObject var sync: PPTSlideSyncMonitor
     @ObservedObject var positions: CueReadingPositions
+    let openDirect: () -> Void
     let openReferences: () -> Void
     let moveScreen: () -> Void
     let close: () -> Void
@@ -190,6 +192,9 @@ private struct OverlayReader: View {
                         }
                         .disabled(sync.isSendingCommand)
                         .help("PowerPoint 슬라이드 쇼 화살표 포인터 표시 또는 숨기기")
+                        Button(action: openDirect) { Image(systemName: "scope") }
+                            .disabled(model.current?.archivedAt != nil)
+                            .help("슬라이드 직접 발표 · 위치 지정 및 문장별 체크")
                         Button(action: openReferences) { Image(systemName: "book.fill") }
                             .help("예상 질문과 약어 설명을 별도 창에서 보기")
                         Button { adjustingOpacity = true } label: {

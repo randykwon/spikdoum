@@ -37,8 +37,8 @@ struct SlideTextRegion: Sendable, Equatable {
                 guard !common.isEmpty else { continue }
                 let coverage = Double(common.count) / Double(tokens.count)
                 // Short, ambiguous labels and lone numbers require a manual pin.
-                guard coverage >= 0.5, common.count >= 2 ||
-                    (tokens.count == 1 && common.first!.count >= 5 && common.first!.contains(where: \.isLetter)) else { continue }
+                let distinctive = tokens.count == 1 && common.contains { $0.count >= 5 && $0.contains(where: \.isLetter) }
+                guard coverage >= 0.5, common.count >= 2 || distinctive else { continue }
                 let score = Double(common.count) + coverage
                 if score > best {
                     second = best
@@ -89,5 +89,17 @@ enum SlidePinLayout {
             }
         }
         return CGRect(x: x, y: y, width: side, height: side)
+    }
+}
+
+// Keep expensive first-use Vision work off the main actor. A page change discards stale requests.
+actor SlideCueRecognizer {
+    static let shared = SlideCueRecognizer()
+
+    func match(_ scripts: [String], image: CGImage) throws -> [Int: SlideTextRegion] {
+        try Task.checkCancellation()
+        let regions = try SlideTextRegion.recognize(image)
+        try Task.checkCancellation()
+        return SlideTextRegion.match(scripts, regions: regions)
     }
 }
