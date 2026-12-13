@@ -67,8 +67,13 @@ struct FocusedCueReader: View {
                 }
                 ProgressView(value: Double(position + 1), total: Double(lines.count))
                     .tint(.purple)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
+                ScrollViewReader { proxy in
+                  ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(max(0, position - 3)..<position, id: \.self) { index in
+                            contextLine(index, previous: true)
+                        }
+                        VStack(alignment: .leading, spacing: 6) {
                         if let hint = line.hint {
                             Text(hint).font(.system(size: max(15, fontSize))).foregroundStyle(.secondary).lineLimit(2)
                         }
@@ -77,11 +82,13 @@ struct FocusedCueReader: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(16)
                             .background(Color.purple.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
+                        }
+                        .id("current-cue")
                         if position + 1 < lines.count {
                             Divider()
-                            Text("다음 문장").font(.caption.bold()).foregroundStyle(.secondary)
-                            Text(lines[position + 1].text).font(.system(size: max(19, fontSize * 1.1)))
-                                .foregroundStyle(.secondary)
+                            ForEach((position + 1)..<min(lines.count, position + 6), id: \.self) { index in
+                                contextLine(index, previous: false)
+                            }
                         } else if let nextTitle {
                             Label("다음 카드 →  \(nextTitle)", systemImage: "rectangle.stack")
                                 .font(.headline)
@@ -91,8 +98,11 @@ struct FocusedCueReader: View {
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
+                  }
+                  .onChange(of: position, initial: true) { _, _ in
+                      proxy.scrollTo("current-cue", anchor: UnitPoint(x: 0.5, y: 0.32))
+                  }
                 }
-                .id(position)
             }
         }
         .padding(20)
@@ -102,6 +112,27 @@ struct FocusedCueReader: View {
             lines = Self.sentences(blocks, filter: filter)
             position = min(position, max(0, lines.count - 1))
         }
+    }
+
+    private func contextLine(_ index: Int, previous: Bool) -> some View {
+        Button {
+            position = index
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text("\(index + 1)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    .frame(minWidth: 24, alignment: .trailing)
+                Text(lines[index].text)
+                    .font(.system(size: previous ? max(15, fontSize * 0.9) : max(18, fontSize * 1.1),
+                                  weight: index == position + 1 ? .semibold : .regular))
+                    .foregroundStyle(previous ? Color.secondary : Color.primary)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("이 문장으로 이동")
     }
 
     private func step(_ offset: Int) {
