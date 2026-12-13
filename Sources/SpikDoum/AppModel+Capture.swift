@@ -231,7 +231,10 @@ extension AppModel {
                             self.receiveDuplex(source: "마이크", text: full, prefix: prefix)
                             return
                         }
+                        let previousStable = self.stableCloudTranscript
                         self.stableCloudTranscript = [prefix, stable].filter { !$0.isEmpty }.joined(separator: "\n")
+                        // Finalization can leave the visible interim text unchanged.
+                        if previousStable != self.stableCloudTranscript { self.scheduleTranslation() }
                         self.updateText([prefix, full].filter { !$0.isEmpty }.joined(separator: "\n"))
                         if let index = self.conversations.firstIndex(where: { $0.id == id }) {
                             self.conversations[index].turns = previousTurns + turns.map { turn in

@@ -1313,7 +1313,7 @@ final class AppModel: ObservableObject {
         guard previous != text else { return }
         lastTranscriptChange = Date()
         if isAutoDetectLanguage {
-            let sampleText = text.count > 240 ? String(text.suffix(240)) : text
+            let sampleText = String(text.suffix(240))
             if let detected = LanguageCatalog.detectLanguageDetailed(for: sampleText, preferredCodes: autoLanguagePrefs.preferredCodes) {
                 recordDetectedLanguage(detected)
             }

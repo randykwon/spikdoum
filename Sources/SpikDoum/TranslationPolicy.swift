@@ -37,13 +37,13 @@ enum TranslationPolicy {
             // Preserve two-way microphone reverse-translation entries (e.g. user spoke Korean in an English
             // interview and it was translated into English) so `retained` never drops them in an infinite loop.
             let isReverseMicEntry: Bool = {
-                guard let targetLanguage,
+                guard let targetLanguage, entryTarget != targetLanguage,
                       sourceTag(of: entry.source) == "마이크",
                       let srcLang = entry.sourceLanguageCode,
                       !srcLang.isEmpty else { return false }
                 let targetBase = targetLanguage.split(separator: "-").first.map(String.init)?.lowercased() ?? targetLanguage.lowercased()
                 let srcBase = srcLang.split(separator: "-").first.map(String.init)?.lowercased() ?? srcLang.lowercased()
-                return srcBase == targetBase && entryTarget != targetLanguage
+                return srcBase == targetBase
             }()
             let matchesTarget = targetLanguage == nil || entryTarget == targetLanguage || isReverseMicEntry
             guard matchesTarget, entry.engine == "apple-translation-v1", entry.sourceStart == cursor, let end = entry.sourceEnd,

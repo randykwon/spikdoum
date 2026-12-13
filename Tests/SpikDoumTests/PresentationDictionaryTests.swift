@@ -1145,15 +1145,16 @@ import Testing
     let replacement = String(repeating: "x", count: phrase.count)
     let suffix = String(repeating: " filler", count: 12)
     var conversation = Conversation(title: "Speech revisions")
-    func coverage() -> [String: CueCardCoverageSummary] {
+    func coverage() -> Bool {
         cache.coverageByCardID(markdown: "# Opening\n- " + phrase, conversation: conversation,
-            autoMentioned: [:], manualOverrides: [:], trackSpeech: true)
+            autoMentioned: [:], manualOverrides: [:], trackSpeech: true).values.first?.isCardMentioned == true
     }
     conversation.transcript = phrase + suffix
     let matched = coverage()
     conversation.transcript = replacement + suffix
     let unmatched = coverage()
-    #expect(matched != unmatched)
+    #expect(matched)
+    #expect(!unmatched)
     conversation.transcriptSpans = [TranscriptSpan(date: Date(), start: 0, text: phrase)]
     #expect(coverage() == matched)
     conversation.transcriptSpans?[0].text = replacement
