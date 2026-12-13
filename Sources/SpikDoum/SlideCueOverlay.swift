@@ -33,6 +33,17 @@ final class SlideCueOverlay: ObservableObject {
     private var displayedTip: Int?
     private var dragging: Int?
     private var restingPointer: CGPoint?
+    private var badgeOpacity = SlideCueAppearance.opacity(SlideCueAppearance.badgeDefault)
+
+    func applyBadgeTransparency(_ value: Int) {
+        badgeOpacity = SlideCueAppearance.opacity(value)
+        for panel in badges.values {
+            guard let view = panel.contentView as? SlideBadgeView else { continue }
+            view.tint = view.tint.withAlphaComponent(badgeOpacity)
+            view.needsDisplay = true
+        }
+    }
+
     private let completedAlpha: CGFloat = 0.22
     private var lastControlFrame: CGRect = .zero
     private var frame = CGRect.zero
@@ -424,7 +435,7 @@ final class SlideCueOverlay: ObservableObject {
             view.done = done
             view.current = index == current && (!done || reviewing)
             view.tint = NSColor(srgbRed: 0.02 + 0.42 * progress, green: 0.51 - 0.36 * progress,
-                                blue: 0.56 + 0.21 * progress, alpha: 0.65)
+                                blue: 0.56 + 0.21 * progress, alpha: badgeOpacity)
             badge.contentView = view
             badge.alphaValue = done && !view.current ? completedAlpha : 1
             badges[index] = badge
@@ -511,7 +522,7 @@ final class SlideCueOverlay: ObservableObject {
         .frame(width: width, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
         .shadow(color: .black.opacity(0.9), radius: 2, y: 1)
-        .background(Color.black.opacity(0.42), in: RoundedRectangle(cornerRadius: 12))
+        .background(SlideCueTipBackground())
         let host = NSHostingView(rootView: content)
         let size = host.fittingSize
         let window = panel(size: size)

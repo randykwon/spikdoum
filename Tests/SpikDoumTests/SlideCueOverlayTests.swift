@@ -217,3 +217,11 @@ import Testing
     next.wrappedValue += 1
     #expect(direct.current == 1)
 }
+
+@Test func slideCueTransparencyValues() {
+    #expect(SlideCueAppearance.opacity(SlideCueAppearance.badgeDefault) == 0.65)
+    #expect(SlideCueAppearance.opacity(SlideCueAppearance.boxDefault) == 0.42)
+    #expect(SlideCueAppearance.opacity(0) == 1)
+    #expect(SlideCueAppearance.opacity(100) == 0)
+    #expect(SlideCueAppearance.opacity(73) == 0.27)
+}

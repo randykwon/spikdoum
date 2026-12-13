@@ -7,6 +7,8 @@ struct SlideCueControls: View {
     @ObservedObject var sync: PPTSlideSyncMonitor
     @AppStorage("presentationCueCardLanguageFilterV1") private var language = CueCardLanguageFilter.all.rawValue
 
+    @AppStorage(SlideCueAppearance.badgeKey) private var badgeTransparency = SlideCueAppearance.badgeDefault
+    @State private var showAppearance = false
     @State private var warnBeforeNext = false
 
     private struct Page: Equatable {
@@ -30,6 +32,17 @@ struct SlideCueControls: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .frame(height: 24)
                     .overlay(PanelDragArea())
+                Button("투명도 설정", systemImage: "slider.horizontal.3") { showAppearance.toggle() }
+                    .labelStyle(.iconOnly)
+                    .help("번호 버튼과 문구 박스 투명도 설정")
+                    .popover(isPresented: $showAppearance) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("직접 발표 · 배경 투명도").font(.headline)
+                            SlideCueAppearanceControls()
+                        }
+                        .padding(16)
+                        .frame(width: 310)
+                    }
                 Button("닫기", systemImage: "xmark.circle.fill") { controller.close() }
                     .labelStyle(.iconOnly)
             }
@@ -117,6 +130,9 @@ struct SlideCueControls: View {
         .background(Color(red: 0.06, green: 0.08, blue: 0.12).opacity(0.97), in: RoundedRectangle(cornerRadius: 14))
         .environment(\.colorScheme, .dark)
         .allowsWindowActivationEvents()
+        .onChange(of: badgeTransparency, initial: true) { _, value in
+            controller.applyBadgeTransparency(value)
+        }
         .onChange(of: page, initial: true) { _, newPage in
             warnBeforeNext = false
             guard let card = newPage.card else { controller.load(page: 0, items: [], positions: positions); return }

@@ -54,6 +54,7 @@ struct EngineSettingsView: View {
                         ForEach(model.targetLanguages, id: \.0) { code, name in Text(name).tag(code) }
                     }
                 }
+                Section("직접 발표 · 배경 투명도") { SlideCueAppearanceControls() }
                 Section(model.t("settings.section.managed")) {
                     Button(model.t("settings.openManagedModels")) { showingModels = true }
                     Text("모델 다운로드 후 적용하면 별도 설치 없이 이 Mac에서 서버를 실행합니다.").font(.caption).foregroundStyle(.secondary)
