@@ -61,7 +61,7 @@ import Testing
     let last = CueCardReadabilityFormatter.format(try #require(cards.last))
     let reference = OverlayKoreanNotes(blocks: last.blocks, lines: FocusedCueReader.sentences(last.blocks, filter: .english))
     #expect(!reference.paired)
-    #expect(reference.paragraphs == ["오늘은 발표를 시작합니다."])
+    #expect(reference.sentences == ["오늘은 발표를 시작합니다."])
 }
 
 @MainActor
@@ -86,4 +86,24 @@ import Testing
     let script = PPTSlideSyncMonitor.buildControlScript(for: .togglePointer)
     #expect(script.contains("set pointer type of ssv to slide show pointer always hidden"))
     #expect(script.contains("set pointer type of ssv to slide show pointer arrow"))
+}
+
+@MainActor
+@Test func pptOverlayKoreanSentenceContext() throws {
+    let card = try #require(PresentationNotesParser.parse("""
+    # 테스트
+    We are ready. Let us begin.
+    준비됐습니다.
+    Here is the plan.
+    계획을 설명하겠습니다. 첫 번째 목표입니다.
+    Thank you.
+    감사합니다.
+    """).first)
+    let blocks = CueCardReadabilityFormatter.format(card).blocks
+    let english = FocusedCueReader.sentences(blocks, filter: .english)
+    let notes = OverlayKoreanNotes(blocks: blocks, lines: english)
+    #expect(notes.paired)
+    #expect(notes.sentences == ["준비됐습니다.", "계획을 설명하겠습니다.", "첫 번째 목표입니다.", "감사합니다."])
+    #expect(notes.anchors == [0, 0, 1, 3])
+    #expect(notes.anchor(for: 3) == 3)
 }

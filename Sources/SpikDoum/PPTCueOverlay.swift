@@ -235,16 +235,104 @@ private struct OverlayReader: View {
 }
 
 struct OverlayKoreanNotes {
-    let paragraphs: [String]
+    let sentences: [String]
     let paired: Bool
+    let anchors: [Int]
 
+    @MainActor
     init(blocks: [CueCardDisplayBlock], lines: [FocusedCueReader.Line]) {
-        let korean = blocks.compactMap { block -> String? in
-            guard case .cuePoint(_, _, _, .korean) = block.kind else { return nil }
-            return block.plainSpokenText
+        let korean = blocks.filter { block in
+            if case .cuePoint(_, _, _, .korean) = block.kind { return true }
+            return false
         }
+        let translated = FocusedCueReader.sentences(korean, filter: .korean)
+        sentences = translated.map(\.text)
         paired = !lines.isEmpty && lines.allSatisfy { $0.hint != nil }
-        paragraphs = korean
+        // Match interleaved paragraphs by their order, even when the same text is repeated.
+        // Separate language sections have no pairing metadata, so follow sentence order.
+        if paired {
+            let counts = Dictionary(grouping: translated, by: \.blockID).mapValues(\.count)
+            var paragraph = 0
+            var start = 0
+            var within = 0
+            var indices: [Int] = []
+            for (i, line) in lines.enumerated() {
+                if i > 0 && lines[i - 1].blockID != line.blockID {
+                    if korean.indices.contains(paragraph) { start += counts[korean[paragraph].id] ?? 0 }
+                    paragraph += 1
+                    within = 0
+                }
+                let count = korean.indices.contains(paragraph) ? counts[korean[paragraph].id] ?? 0 : 0
+                indices.append(start + min(within, max(0, count - 1)))
+                within += 1
+            }
+            anchors = indices
+        } else {
+            anchors = Array(lines.indices)
+        }
+    }
+
+    func anchor(for position: Int) -> Int {
+        let target = anchors.indices.contains(position) ? anchors[position] : 0
+        return min(target, max(0, sentences.count - 1))
+    }
+}
+
+private struct KoreanSentenceColumn: View {
+    let notes: OverlayKoreanNotes
+    let position: Int
+    let size: CGFloat
+    @State private var offset = 0
+
+    var body: some View {
+        let base = notes.anchor(for: position)
+        let current = min(notes.sentences.count - 1, max(0, base + offset))
+        let font = min(19, max(13, size * 0.55))
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 4) {
+                Text("한국어").foregroundStyle(.mint)
+                Spacer(minLength: 0)
+                Button { offset = 0 } label: {
+                    Text("\(current + 1)/\(notes.sentences.count)").monospacedDigit()
+                    if offset != 0 { Image(systemName: "arrow.counterclockwise") }
+                }
+                .foregroundStyle(offset == 0 ? Color.secondary : .mint)
+                .help("영어 대본 위치에 다시 맞추기")
+            }
+            .font(.caption.bold())
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(FocusedCueReader.contextRange(position: current, count: notes.sentences.count), id: \.self) { index in
+                            let selected = index == current
+                            Button { offset = index - base } label: {
+                                Text(notes.sentences[index])
+                                    .font(.system(size: selected ? font + 1 : font, weight: selected ? .semibold : .regular))
+                                    .foregroundStyle(selected ? Color.mint : .white.opacity(index < current ? 0.62 : 0.86))
+                                    .lineSpacing(3)
+                                    .multilineTextAlignment(.leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(4)
+                                    .background(Color.mint.opacity(selected ? 0.13 : 0), in: RoundedRectangle(cornerRadius: 6))
+                                    .contentShape(Rectangle())
+                            }
+                            .id(index)
+                            .help("한국어 위치만 이 문장에 맞추기")
+                        }
+                    }
+                }
+                .onChange(of: current, initial: true) { _, index in
+                    proxy.scrollTo(index, anchor: UnitPoint(x: 0.5, y: 0.32))
+                }
+            }
+        }
+        .padding(6)
+        .background(.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 8))
+        .onChange(of: notes.sentences) { _, _ in offset = 0 }
+        .onChange(of: position) { _, _ in
+            if notes.paired { offset = 0 }
+        }
     }
 }
 
@@ -267,8 +355,8 @@ private struct OverlaySentences: View {
                 GeometryReader { geometry in
                     HStack(spacing: 8) {
                         script
-                        if showKorean, let notes, !notes.paragraphs.isEmpty {
-                            koreanColumn(notes)
+                        if showKorean, let notes, !notes.sentences.isEmpty {
+                            KoreanSentenceColumn(notes: notes, position: position, size: size)
                                 .frame(width: min(300, geometry.size.width * 0.30))
                         }
                     }
@@ -369,32 +457,6 @@ private struct OverlaySentences: View {
             }
         }
         .frame(maxHeight: .infinity)
-    }
-
-    private func koreanColumn(_ notes: OverlayKoreanNotes) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(notes.paired ? "한국어 · 현재 문단" : "한국어 대본")
-                .font(.caption.bold())
-                .foregroundStyle(.mint)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    if notes.paired, let hint = lines[position].hint {
-                        Text(hint).fontWeight(.medium)
-                    } else {
-                        ForEach(notes.paragraphs.indices, id: \.self) { index in
-                            Text(notes.paragraphs[index])
-                        }
-                    }
-                }
-                .font(.system(size: min(19, max(13, size * 0.55))))
-                .lineSpacing(3)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .id(notes.paired ? lines[position].blockID : "reference")
-        }
-        .padding(8)
-        .background(.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 8))
     }
 
     private func jump(_ label: String, to target: Int) -> some View {
