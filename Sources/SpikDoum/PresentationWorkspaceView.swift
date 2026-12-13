@@ -206,6 +206,18 @@ struct PresentationWorkspaceView: View {
 
     // MARK: - Top Control Header + Traffic-Light Pace Bar
 
+    private var floatingCueButton: some View {
+        Button {
+            cueOverlay.toggle(model: model, positions: readingPositions)
+        } label: {
+            Label(cueOverlay.visible ? "플로팅 닫기" : "플로팅 큐카드", systemImage: cueOverlay.visible ? "pip.exit" : "pip.enter")
+                .font(.callout.weight(.semibold))
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(cueOverlay.visible ? .secondary : .indigo)
+        .help("PPT 위에 큐카드 열기 또는 닫기 (⇧⌘P) · 전체 화면 공유 시 청중에게 보일 수 있으므로 PPT 창만 공유하세요.")
+    }
+
     private var presenterControlHeader: some View {
         let paceMetrics = SpeakingPaceCalculator.calculate(
             spans: model.current?.transcriptSpans ?? [],
@@ -533,17 +545,9 @@ struct PresentationWorkspaceView: View {
                 .tint(model.hideFromScreenShare ? .purple : .secondary)
                 .help(model.hideFromScreenShare ? "화면 공유 숨김 ON (Zoom·Meet 공유에서 숨겨짐 · 클릭해 해제)" : "화면 공유 숨기기 켜기")
 
-                Button {
-                    cueOverlay.toggle(model: model, positions: readingPositions)
-                } label: {
-                    Label(cueOverlay.visible ? "큐카드 닫기" : "PPT 위 큐카드", systemImage: "pip")
-                        .font(.caption.weight(.semibold))
-                }
-                .keyboardShortcut("p", modifiers: [.command, .shift])
-                .controlSize(.small)
-                .buttonStyle(.borderedProminent)
-                .tint(cueOverlay.visible ? .secondary : .indigo)
-                .help("슬라이드 위에 대본 표시 (⇧⌘P) · 전체 화면 공유 시 청중에게 보일 수 있으므로 PPT 창만 공유하세요.")
+                floatingCueButton
+                    .controlSize(.small)
+                    .keyboardShortcut("p", modifiers: [.command, .shift])
 
                 // Floating HUD Button
                 Button {
@@ -1537,6 +1541,10 @@ struct PresentationWorkspaceView: View {
                                 .lineLimit(2)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .frame(maxWidth: .infinity, alignment: .leading)
+
+                            floatingCueButton
+                                .controlSize(.regular)
+                                .fixedSize()
                         }
 
                         if !formatted.metadata.isEmpty {
