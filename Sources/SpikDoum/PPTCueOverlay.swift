@@ -228,7 +228,7 @@ private struct OverlayReader: View {
         .foregroundStyle(.white)
         .padding(.horizontal, 10)
         .padding(.top, 6)
-        .padding(.bottom, 4)
+        .padding(.bottom, 3)
         .background(Color(red: 0.055, green: 0.074, blue: 0.115).opacity(opacity), in: RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.22)))
         .environment(\.colorScheme, .dark)
@@ -338,7 +338,7 @@ private struct KoreanSentenceColumn: View {
 }
 
 private struct OverlaySentences: View {
-    private let footerHeight: CGFloat = 22
+    private let footerHeight: CGFloat = 18
     let content: CueCardFormattedContent
     let filter: CueCardLanguageFilter
     let size: CGFloat
@@ -416,7 +416,7 @@ private struct OverlaySentences: View {
                         Text(compact ? "다음" : "다음 문장")
                         Image(systemName: "chevron.right")
                     }
-                    .font(.system(size: 13, weight: .bold))
+                    .font(.system(size: 12, weight: .bold))
                     .frame(width: compact ? 62 : 104, height: footerHeight)
                     .background(Color.indigo, in: RoundedRectangle(cornerRadius: 7))
                     .contentShape(Rectangle())
