@@ -292,12 +292,24 @@ final class SlideCueOverlay: ObservableObject {
         dismissTip()
     }
 
-    func resetChecks() {
-        reviewing = false
-        checked.subtract(items.map(\.id))
-        current = 0
-        model?.updatePresentation(saveImmediately: true) { $0.checkedSlideCues = checked }
-        redraw()
+    static func remainingChecks(_ checks: Set<String>, afterResetting card: String) -> Set<String> {
+        checks.filter { !$0.hasPrefix(card + "-") }
+    }
+
+    func resetPage(model: AppModel, positions: CueReadingPositions) {
+        let session = model.activePresentation
+        let cards = model.presentationRenderCache.cards(for: session.notesMarkdown)
+        guard !cards.isEmpty, model.current?.archivedAt == nil else { return }
+        let card = cards[min(max(0, session.activeCardIndex), cards.count - 1)]
+        let remaining = Self.remainingChecks(session.checkedSlideCues ?? [], afterResetting: card.id)
+        model.updatePresentation(saveImmediately: true) { $0.checkedSlideCues = remaining }
+        positions.reset(session: model.selectedID, card: card.id)
+        if visible && currentPage == card.index {
+            reviewing = false
+            checked = remaining
+            current = 0
+            redraw()
+        }
     }
 
     func beginPlacement(_ index: Int) {

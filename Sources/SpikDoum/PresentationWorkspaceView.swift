@@ -1571,6 +1571,12 @@ struct PresentationWorkspaceView: View {
                             .controlSize(.small)
                             .disabled(model.current?.archivedAt != nil)
                             .help("PowerPoint 위에 발표 문장 번호 표시 · 전체 화면 공유 시 청중에게 보일 수 있습니다.")
+                            Button("리셋", systemImage: "arrow.counterclockwise") {
+                                directCues.resetPage(model: model, positions: readingPositions)
+                            }
+                            .controlSize(.small)
+                            .disabled(model.current?.archivedAt != nil)
+                            .help("현재 페이지의 완료 체크를 지우고 첫 문장으로 이동")
                             floatingCueButton
                                 .controlSize(.regular)
                                 .fixedSize()

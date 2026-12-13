@@ -5,6 +5,12 @@ import SwiftUI
 final class CueReadingPositions: ObservableObject {
     @Published private var positions: [String: Int] = [:]
 
+    func reset(session: UUID?, card: String) {
+        for filter in CueCardLanguageFilter.allCases {
+            binding(session: session, card: card, filter: filter).wrappedValue = 0
+        }
+    }
+
     func savedPosition(session: UUID?, card: String, filter: CueCardLanguageFilter) -> Int? {
         positions["\(session?.uuidString ?? "")-\(card)-\(filter.rawValue)"]
     }
@@ -48,6 +54,7 @@ final class PPTCueOverlay: ObservableObject {
         if visible { close(); return }
         let window = Self.makePanel()
         let content = OverlayReader(model: model, sync: model.pptSlideSync, positions: positions,
+                                    resetPage: { [weak direct] in direct?.resetPage(model: model, positions: positions) },
                                     openDirect: { [weak direct] in direct?.toggle(model, positions: positions) },
                                     openReferences: { [weak self] in self?.references.show(model: model) },
                                     moveScreen: { [weak self] in self?.moveToNextScreen() },
@@ -104,6 +111,7 @@ private struct OverlayReader: View {
     @ObservedObject var model: AppModel
     @ObservedObject var sync: PPTSlideSyncMonitor
     @ObservedObject var positions: CueReadingPositions
+    let resetPage: () -> Void
     let openDirect: () -> Void
     let openReferences: () -> Void
     let moveScreen: () -> Void
@@ -196,6 +204,12 @@ private struct OverlayReader: View {
                         }
                         .disabled(sync.isSendingCommand)
                         .help("PowerPoint 슬라이드 쇼 화살표 포인터 표시 또는 숨기기")
+                        Button(action: resetPage) {
+                            Image(systemName: "arrow.counterclockwise").frame(width: 22, height: 22).contentShape(Rectangle())
+                        }
+                        .disabled(cards.isEmpty || model.current?.archivedAt != nil)
+                        .accessibilityLabel("현재 페이지 리셋")
+                        .help("현재 페이지의 완료 체크를 지우고 첫 문장으로 이동")
                         Button(action: openDirect) { Image(systemName: "scope") }
                             .disabled(model.current?.archivedAt != nil)
                             .help("슬라이드 직접 발표 · 위치 지정 및 문장별 체크")

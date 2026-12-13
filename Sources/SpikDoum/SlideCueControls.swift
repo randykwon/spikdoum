@@ -106,7 +106,7 @@ struct SlideCueControls: View {
                 }
                     .disabled(index + 1 >= cards.count || sync.isSendingCommand)
                 Spacer()
-                Button("이 페이지 체크 초기화") { controller.resetChecks() }.disabled(count == 0)
+                Button("이 페이지 리셋") { controller.resetPage(model: model, positions: positions) }.disabled(cards.isEmpty)
             }
             .controlSize(.small)
             Text("전체 화면 공유 시 표시될 수 있습니다. PPT 창만 공유하세요.")
@@ -156,7 +156,7 @@ struct SlideCueControls: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("\(index + 1). \(item.text)").font(.system(size: 15, weight: .medium))
                     if let hint = item.hint { Text(hint).foregroundStyle(.secondary) }
-                    Text(manual ? "직접 지정" : controller.matches[index].map { "자동 · \($0.text)" } ?? "상단·하단 배치")
+                    Text(manual ? "직접 지정" : controller.matches[index].map { "자동 · \($0.text)" } ?? "왼쪽 상단 배치")
                         .font(.caption).foregroundStyle(manual || controller.matches[index] != nil ? Color.mint : .orange)
                         .lineLimit(1)
                 }

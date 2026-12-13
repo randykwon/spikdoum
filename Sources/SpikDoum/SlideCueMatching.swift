@@ -78,37 +78,19 @@ enum SlidePinLayout {
         CGRect(x: frame.minX, y: primaryHeight - frame.maxY, width: frame.width, height: frame.height)
     }
 
-    // Number from left to right, filling the top half before the bottom half.
+    // Place unmatched cues in reading order, skipping pins and the control panel.
     static func edgeSlots(count: Int, frame: CGRect, occupied: [CGRect]) -> [CGRect] {
         guard count > 0, frame.width >= 44, frame.height >= 44 else { return [] }
-        let columns = Int((frame.width - 10) / 34)
-        let inset = min(80, frame.height * 0.07, max(0, (frame.height - 44) / 2))
-        let rows = Int((frame.height - 10 - 2 * inset) / 34)
-        let x0 = frame.midX - CGFloat(columns - 1) * 17 - 14
-        func slots(top: Bool, limit: Int) -> [CGRect] {
-            var result: [CGRect] = []
-            for row in 0..<(top ? (rows + 1) / 2 : rows / 2) {
-                guard result.count < limit else { break }
-                let y = top ? frame.maxY - inset - 36 - CGFloat(row * 34) : frame.minY + inset + 8 + CGFloat(row * 34)
-                let available = (0..<columns).compactMap { column -> CGRect? in
-                    let rect = CGRect(x: x0 + CGFloat(column * 34), y: y, width: 28, height: 28)
-                    return occupied.contains { $0.intersects(rect.insetBy(dx: -2, dy: -2)) } ? nil : rect
-                }
-                let n = min(available.count, limit - result.count)
-                let nearest = available.sorted {
-                    let a = abs($0.midX - frame.midX), b = abs($1.midX - frame.midX)
-                    return a == b ? $0.midX < $1.midX : a < b
-                }
-                result += nearest.prefix(n).sorted { $0.minX < $1.minX }
+        var result: [CGRect] = []
+        for y in stride(from: frame.maxY - 36, through: frame.minY + 8, by: -34) {
+            for x in stride(from: frame.minX + 8, through: frame.maxX - 36, by: 34) {
+                let rect = CGRect(x: x, y: y, width: 28, height: 28)
+                if occupied.contains(where: { $0.intersects(rect.insetBy(dx: -2, dy: -2)) }) { continue }
+                result.append(rect)
+                if result.count == count { return result }
             }
-            return result
         }
-        var top = slots(top: true, limit: (count + 1) / 2)
-        let bottom = slots(top: false, limit: count - top.count)
-        if top.count + bottom.count < count {
-            top = slots(top: true, limit: count - bottom.count)
-        }
-        return top + bottom.sorted { $0.minY == $1.minY ? $0.minX < $1.minX : $0.minY > $1.minY }
+        return result
     }
 
     static func normalizedCenter(_ center: CGPoint, in frame: CGRect) -> CGPoint {

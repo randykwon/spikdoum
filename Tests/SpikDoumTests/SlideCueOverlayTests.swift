@@ -72,8 +72,7 @@ import Testing
     for count in [0, 1, 2, 5, 10, 80] {
         let slots = SlidePinLayout.edgeSlots(count: count, frame: frame, occupied: [blocked])
         #expect(slots.count == count)
-        #expect(slots.prefix((count + 1) / 2).allSatisfy { $0.midY > frame.midY })
-        #expect(slots.dropFirst((count + 1) / 2).allSatisfy { $0.midY < frame.midY })
+        #expect(slots.prefix(5).allSatisfy { $0.maxY == frame.maxY - 8 })
         for (i, rect) in slots.enumerated() {
             #expect(frame.contains(rect) && !rect.intersects(blocked))
             #expect(!slots.prefix(i).contains { $0.intersects(rect) })
@@ -100,14 +99,15 @@ import Testing
     #expect(SlideCueOverlay.nextUnchecked(after: 3, items: items, checked: ["1","2","3","4"]) == nil)
 }
 
-@Test func slideCueCenteredRowsAndRememberedLocations() throws {
+@Test func slideCueTopLeftAndRememberedLocations() throws {
     let frame = CGRect(x: 0, y: 0, width: 1280, height: 720)
     let blocker = CGRect(x: 950, y: 300, width: 330, height: 420)
     let slots = SlidePinLayout.edgeSlots(count: 6, frame: frame, occupied: [blocker])
     try #require(slots.count == 6)
-    #expect(slots[0].maxY < 680 && slots[5].minY > 40)
-    #expect(abs(slots[1].midX - frame.midX) <= 17)
-    #expect(abs(slots[4].midX - frame.midX) <= 17)
+    #expect(slots[0].minX == 8 && slots[0].maxY == 712)
+    #expect(slots[5].minX == 178 && slots[5].maxY == 712)
+    let shifted = SlidePinLayout.edgeSlots(count: 5, frame: frame, occupied: [slots[0]])
+    #expect(shifted == Array(slots.dropFirst()))
 
     let suite = UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suite))
@@ -174,4 +174,19 @@ import Testing
     floating.wrappedValue = 11
     #expect(SlideCueOverlay.badgeRange(current: restored(), count: items.count) == 10..<12)
     #expect(SlideCueOverlay.startIndex(saved: 15, items: items, checked: done) == 5)
+}
+
+@MainActor
+@Test func slideCuePageResetIsScoped() {
+    let positions = CueReadingPositions()
+    let id = UUID()
+    let first = positions.binding(session: id, card: "card-1", filter: .english)
+    let other = positions.binding(session: id, card: "card-10", filter: .english)
+    first.wrappedValue = 7
+    other.wrappedValue = 3
+    positions.reset(session: id, card: "card-1")
+    #expect(first.wrappedValue == 0)
+    #expect(other.wrappedValue == 3)
+    let checks = SlideCueOverlay.remainingChecks(["card-1-a-0","card-1-b-1","card-10-a-0"], afterResetting: "card-1")
+    #expect(checks == ["card-10-a-0"])
 }
