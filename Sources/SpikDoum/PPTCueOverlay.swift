@@ -1,9 +1,17 @@
 import AppKit
+import Combine
 import SwiftUI
 
 @MainActor
 final class CueReadingPositions: ObservableObject {
     @Published private var positions: [String: Int] = [:]
+
+    // Send after the write so other windows can read the new position synchronously.
+    private let changes = PassthroughSubject<Void, Never>()
+
+    func onPositionChange(_ action: @escaping () -> Void) -> AnyCancellable {
+        changes.sink { action() }
+    }
 
     func reset(session: UUID?, card: String) {
         for filter in CueCardLanguageFilter.allCases {
@@ -18,7 +26,9 @@ final class CueReadingPositions: ObservableObject {
     func binding(session: UUID?, card: String, filter: CueCardLanguageFilter) -> Binding<Int> {
         let key = "\(session?.uuidString ?? "")-\(card)-\(filter.rawValue)"
         return Binding(get: { self.positions[key] ?? 0 }, set: { value in
-            if self.positions[key] != value { self.positions[key] = value }
+            guard self.positions[key] != value else { return }
+            self.positions[key] = value
+            self.changes.send()
         })
     }
 }

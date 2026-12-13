@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import ScreenCaptureKit
 
@@ -12,7 +13,8 @@ final class SlideCueOverlay: ObservableObject {
     @Published private(set) var activeID: CGWindowID?
     @Published private(set) var placing: Int?
     private var readingPosition: Binding<Int>?
-    var sharedPosition: Int? { readingPosition?.wrappedValue }
+    private var positionSubscription: AnyCancellable?
+    private var sharedPosition: Int? { readingPosition?.wrappedValue }
     private var reviewing = false
     @Published private(set) var current = 0 {
         didSet {
@@ -79,6 +81,7 @@ final class SlideCueOverlay: ObservableObject {
         control = nil
         visible = false
         model = nil
+        positionSubscription = nil
         readingPosition = nil
         items = []
         matches = [:]
@@ -102,18 +105,33 @@ final class SlideCueOverlay: ObservableObject {
         return window
     }
 
-    func load(page: Int, items: [SlideCueItem], position: Binding<Int>? = nil, saved: Int? = nil) {
+    func load(page: Int, items: [SlideCueItem], positions: CueReadingPositions,
+              card: String? = nil, filter: CueCardLanguageFilter = .all) {
         guard visible, let session = model?.activePresentation else { return }
-        readingPosition = position
         currentPage = page
-        self.items = items
         pins = SlideCuePinStore(path: session.linkedDeckPath).restore(sessionPins: session.slideCuePins)
         checked = session.checkedSlideCues ?? []
+        connect(items: items, positions: positions, session: model?.selectedID, card: card, filter: filter)
+        if manualScreen { redraw() } else { reload() }
+    }
+
+    func connect(items: [SlideCueItem], positions: CueReadingPositions, session: UUID?,
+                 card: String?, filter: CueCardLanguageFilter) {
+        positionSubscription = nil
+        readingPosition = nil
+        self.items = items
+        guard let card else { current = 0; return }
+        readingPosition = positions.binding(session: session, card: card, filter: filter)
+        let saved = positions.savedPosition(session: session, card: card, filter: filter)
         let initial = Self.startIndex(saved: saved, items: items, checked: checked)
         reviewing = items.indices.contains(initial) && checked.contains(items[initial].id) &&
             items.contains { !checked.contains($0.id) }
         current = initial
-        if manualScreen { redraw() } else { reload() }
+        positionSubscription = positions.onPositionChange { [weak self] in
+            guard let self, let index = self.sharedPosition, index != self.current,
+                  self.items.indices.contains(index) else { return }
+            self.select(index)
+        }
     }
 
     func autoSelect() {
@@ -235,12 +253,6 @@ final class SlideCueOverlay: ObservableObject {
     static func startIndex(saved: Int?, items: [SlideCueItem], checked: Set<String>) -> Int {
         if let saved, items.indices.contains(saved) { return saved }
         return items.firstIndex { !checked.contains($0.id) } ?? 0
-    }
-
-    func followReadingPosition() {
-        guard visible, let index = sharedPosition, index != current, items.indices.contains(index),
-              model?.activePresentation.activeCardIndex == currentPage else { return }
-        select(index)
     }
 
     func select(_ index: Int) {

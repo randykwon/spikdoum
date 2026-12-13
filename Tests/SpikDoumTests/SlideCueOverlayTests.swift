@@ -190,3 +190,30 @@ import Testing
     let checks = SlideCueOverlay.remainingChecks(["card-1-a-0","card-1-b-1","card-10-a-0"], afterResetting: "card-1")
     #expect(checks == ["card-10-a-0"])
 }
+
+@MainActor
+@Test func slideCueFloatingNextImmediatelyUpdatesController() {
+    let positions = CueReadingPositions()
+    let direct = SlideCueOverlay()
+    let session = UUID()
+    let items = (1...12).map { SlideCueItem(id: String($0), text: "Line \($0)", hint: nil) }
+    let floating = positions.binding(session: session, card: "card-0", filter: .english)
+    direct.connect(items: items, positions: positions, session: session, card: "card-0", filter: .english)
+    for number in 2...12 {
+        floating.wrappedValue += 1
+        #expect(direct.current + 1 == number)
+    }
+    floating.wrappedValue = 4
+    #expect(direct.current == 4)
+    direct.select(7)
+    #expect(floating.wrappedValue == 7)
+    direct.connect(items: items, positions: positions, session: session, card: "card-1", filter: .english)
+    floating.wrappedValue += 1
+    #expect(direct.current == 0)
+    let next = positions.binding(session: session, card: "card-1", filter: .english)
+    next.wrappedValue += 1
+    #expect(direct.current == 1)
+    direct.close()
+    next.wrappedValue += 1
+    #expect(direct.current == 1)
+}
