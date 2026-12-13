@@ -16,6 +16,11 @@ struct FocusedCueReader: View {
         let hint: String?
     }
 
+    static func contextRange(position: Int, count: Int) -> Range<Int> {
+        guard (0..<count).contains(position) else { return 0..<0 }
+        return max(0, position - 3)..<min(count, position + 6)
+    }
+
     static func sentences(_ blocks: [CueCardDisplayBlock], filter: CueCardLanguageFilter) -> [Line] {
         let tokenizer = NLTokenizer(unit: .sentence)
         let cues = blocks.filter(\.isCuePoint)
@@ -45,6 +50,7 @@ struct FocusedCueReader: View {
         VStack(alignment: .leading, spacing: 14) {
             if lines.indices.contains(position) {
                 let line = lines[position]
+                let context = Self.contextRange(position: position, count: lines.count)
                 HStack {
                     Text("지금 문장").font(.headline)
                     Menu {
@@ -71,7 +77,7 @@ struct FocusedCueReader: View {
                 ScrollViewReader { proxy in
                   ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
-                        ForEach(max(0, position - 3)..<position, id: \.self) { index in
+                        ForEach(context.lowerBound..<position, id: \.self) { index in
                             contextLine(index, previous: true)
                         }
                         VStack(alignment: .leading, spacing: 6) {
@@ -87,7 +93,7 @@ struct FocusedCueReader: View {
                         .id("current-cue")
                         if position + 1 < lines.count {
                             Divider()
-                            ForEach((position + 1)..<min(lines.count, position + 6), id: \.self) { index in
+                            ForEach((position + 1)..<context.upperBound, id: \.self) { index in
                                 contextLine(index, previous: false)
                             }
                         } else if let nextTitle {

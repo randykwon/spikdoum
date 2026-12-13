@@ -28,3 +28,12 @@ import Testing
     #expect(positions.binding(session: id, card: "card-1", filter: .english).wrappedValue == 0)
     #expect(positions.binding(session: UUID(), card: "card-1", filter: .korean).wrappedValue == 0)
 }
+
+@MainActor
+@Test func pptOverlayContextRange() {
+    #expect(FocusedCueReader.contextRange(position: 0, count: 0) == 0..<0)
+    #expect(FocusedCueReader.contextRange(position: 0, count: 12) == 0..<6)
+    #expect(FocusedCueReader.contextRange(position: 5, count: 12) == 2..<11)
+    #expect(FocusedCueReader.contextRange(position: 11, count: 12) == 8..<12)
+    #expect(FocusedCueReader.contextRange(position: 1, count: 3) == 0..<3)
+}

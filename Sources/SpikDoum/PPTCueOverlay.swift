@@ -19,13 +19,14 @@ final class PPTCueOverlay: ObservableObject {
     private var panel: NSPanel?
 
     static func makePanel() -> NSPanel {
-        let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 680, height: 245),
+        let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 720, height: 480),
                              styleMask: [.borderless, .nonactivatingPanel, .resizable],
                              backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.level = .statusBar
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .canJoinAllApplications, .ignoresCycle]
         window.hidesOnDeactivate = false
+        window.isMovable = true
         window.isMovableByWindowBackground = true
         window.isOpaque = false
         window.backgroundColor = .clear
@@ -38,6 +39,7 @@ final class PPTCueOverlay: ObservableObject {
         if visible { close(); return }
         let window = Self.makePanel()
         let content = OverlayReader(model: model, sync: model.pptSlideSync, positions: positions,
+                                    moveScreen: { [weak self] in self?.moveToNextScreen() },
                                     close: { [weak self] in self?.close() })
         let host = NSHostingView(rootView: content)
         host.sizingOptions = []
@@ -54,6 +56,18 @@ final class PPTCueOverlay: ObservableObject {
         window.orderFrontRegardless()
     }
 
+    private func moveToNextScreen() {
+        let screens = NSScreen.screens
+        guard let panel, let screen = panel.screen, let index = screens.firstIndex(of: screen),
+              screens.count > 1 else { return }
+        let bounds = screens[(index + 1) % screens.count].visibleFrame.insetBy(dx: 12, dy: 12)
+        let width = min(panel.frame.width, bounds.width)
+        let height = min(panel.frame.height, bounds.height)
+        panel.setFrame(NSRect(x: bounds.midX - width / 2, y: bounds.maxY - height,
+                              width: width, height: height), display: true)
+        panel.orderFrontRegardless()
+    }
+
     func close() {
         panel?.saveFrame(usingName: "PPTCueOverlayV1")
         panel?.close()
@@ -62,10 +76,24 @@ final class PPTCueOverlay: ObservableObject {
     }
 }
 
+private struct PanelDragArea: NSViewRepresentable {
+    final class Handle: NSView {
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
+        override func mouseDown(with event: NSEvent) {
+            window?.performDrag(with: event)
+        }
+    }
+
+    func makeNSView(context: Context) -> Handle { Handle() }
+    func updateNSView(_ view: Handle, context: Context) {}
+}
+
 private struct OverlayReader: View {
     @ObservedObject var model: AppModel
     @ObservedObject var sync: PPTSlideSyncMonitor
     @ObservedObject var positions: CueReadingPositions
+    let moveScreen: () -> Void
     let close: () -> Void
     @AppStorage("presentationCueCardLanguageFilterV1") private var language = CueCardLanguageFilter.all.rawValue
     @AppStorage("overlayCueFont") private var size = 28.0
@@ -77,17 +105,24 @@ private struct OverlayReader: View {
         let page = min(max(0, session.activeCardIndex), max(0, cards.count - 1))
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
-                Image(systemName: "line.3.horizontal")
-                    .frame(width: 30, height: 22)
-                    .contentShape(Rectangle())
-                    .gesture(WindowDragGesture())
-                    .help("드래그해서 위치 이동")
-                if !cards.isEmpty {
-                    Text("\(page + 1)/\(cards.count)").monospacedDigit().foregroundStyle(.mint)
-                    Text(cards[page].title).lineLimit(1).truncationMode(.tail)
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.up.and.down.and.arrow.left.and.right")
+                    if !cards.isEmpty {
+                        Text("\(page + 1)/\(cards.count)").monospacedDigit().foregroundStyle(.mint)
+                        Text(cards[page].title).lineLimit(1).truncationMode(.tail)
+                    }
+                    Spacer(minLength: 0)
+                    Text(model.cuePageStartedAt, style: .timer).monospacedDigit().fixedSize()
                 }
-                Spacer(minLength: 0)
-                Text(model.cuePageStartedAt, style: .timer).monospacedDigit().fixedSize()
+                .padding(.horizontal, 8)
+                .frame(height: 28)
+                .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
+                .overlay(PanelDragArea())
+                .help("이 영역을 드래그해 다른 창이나 모니터 위로 이동")
+                if NSScreen.screens.count > 1 {
+                    Button(action: moveScreen) { Image(systemName: "display.2") }
+                        .help("다음 모니터로 이동")
+                }
                 Button { size = max(18, size - 2) } label: { Image(systemName: "textformat.size.smaller") }
                     .help("글자 작게")
                 Button { size = min(48, size + 2) } label: { Image(systemName: "textformat.size.larger") }
@@ -133,20 +168,19 @@ private struct OverlaySentences: View {
     var body: some View {
         VStack(spacing: 8) {
             if lines.indices.contains(position) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text(lines[position].text)
-                            .font(.system(size: size, weight: .semibold))
-                            .lineSpacing(4)
-                        if lines.indices.contains(position + 1) {
-                            Text("다음   \(lines[position + 1].text)")
-                                .font(.system(size: size * 0.72))
-                                .foregroundStyle(.white.opacity(0.74))
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 7) {
+                            ForEach(FocusedCueReader.contextRange(position: position, count: lines.count), id: \.self) { index in
+                                sentence(index).id(index)
+                            }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .onChange(of: position, initial: true) { _, index in
+                        proxy.scrollTo(index, anchor: UnitPoint(x: 0.5, y: 0.32))
+                    }
                 }
-                .id(position)
                 .frame(maxHeight: .infinity)
             } else {
                 Text("이 페이지에 읽을 문장이 없습니다.").frame(maxHeight: .infinity)
@@ -173,4 +207,31 @@ private struct OverlaySentences: View {
             if position >= lines.count { position = max(0, lines.count - 1) }
         }
     }
+
+    private func sentence(_ index: Int) -> some View {
+        let current = index == position
+        let previous = index < position
+        return Button { position = index } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("\(index + 1)")
+                    .font(.caption.monospacedDigit().bold())
+                    .foregroundStyle(current ? Color.mint : Color.white.opacity(0.6))
+                    .frame(minWidth: 22, alignment: .trailing)
+                Text(lines[index].text)
+                    .font(.system(size: current ? size : max(14, size * (previous ? 0.59 : 0.70)),
+                                  weight: current ? .semibold : .regular))
+                    .foregroundStyle(.white.opacity(current ? 1 : (previous ? 0.60 : 0.85)))
+                    .lineSpacing(current ? 4 : 2)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, current ? 8 : 2)
+            .background(Color.mint.opacity(current ? 0.15 : 0), in: RoundedRectangle(cornerRadius: 9))
+            .contentShape(Rectangle())
+        }
+        .help("이 문장으로 이동")
+    }
+
 }
