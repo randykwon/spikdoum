@@ -412,7 +412,7 @@ final class SlideCueOverlay: ObservableObject {
             view.done = done
             view.current = index == current && (!done || reviewing)
             view.tint = NSColor(srgbRed: 0.02 + 0.42 * progress, green: 0.51 - 0.36 * progress,
-                                blue: 0.56 + 0.21 * progress, alpha: 1)
+                                blue: 0.56 + 0.21 * progress, alpha: 0.65)
             badge.contentView = view
             badge.alphaValue = done && !view.current ? completedAlpha : 1
             badges[index] = badge
@@ -499,7 +499,7 @@ final class SlideCueOverlay: ObservableObject {
         .frame(width: width, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
         .shadow(color: .black.opacity(0.9), radius: 2, y: 1)
-        .background(Color.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 12))
+        .background(Color.black.opacity(0.42), in: RoundedRectangle(cornerRadius: 12))
         let host = NSHostingView(rootView: content)
         let size = host.fittingSize
         let window = panel(size: size)
@@ -606,7 +606,13 @@ private final class SlideBadgeView: NSView {
         (current ? NSColor.systemYellow : NSColor.white).setStroke()
         path.lineWidth = current ? 3 : 1
         path.stroke()
-        let text = NSAttributedString(string: label, attributes: [.foregroundColor: NSColor.white, .font: NSFont.boldSystemFont(ofSize: 13)])
+        let shadow = NSShadow()
+        shadow.shadowColor = NSColor.black.withAlphaComponent(0.9)
+        shadow.shadowBlurRadius = 2
+        shadow.shadowOffset = NSSize(width: 0, height: -1)
+        let text = NSAttributedString(string: label, attributes: [
+            .foregroundColor: NSColor.white, .font: NSFont.boldSystemFont(ofSize: 13), .shadow: shadow
+        ])
         let size = text.size()
         text.draw(at: CGPoint(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2))
         if done {
