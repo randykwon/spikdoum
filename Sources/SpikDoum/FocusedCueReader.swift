@@ -65,8 +65,9 @@ struct FocusedCueReader: View {
                         .buttonStyle(.borderedProminent)
                         .disabled(position + 1 == lines.count)
                 }
-                ProgressView(value: Double(position + 1), total: Double(lines.count))
-                    .tint(.purple)
+                if lines.count > 1 {
+                    sentenceNavigation
+                }
                 ScrollViewReader { proxy in
                   ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
@@ -112,6 +113,35 @@ struct FocusedCueReader: View {
             lines = Self.sentences(blocks, filter: filter)
             position = min(position, max(0, lines.count - 1))
         }
+    }
+
+    private var sentenceNavigation: some View {
+        let last = lines.count - 1
+        return HStack(spacing: 8) {
+            Slider(value: Binding(
+                get: { Double(position) },
+                set: { position = min(last, max(0, Int($0.rounded()))) }
+            ), in: 0...Double(last))
+            .tint(.purple)
+            .accessibilityLabel("문장 위치")
+            .accessibilityValue("전체 \(lines.count)문장 중 \(position + 1)번째")
+            .help("클릭하거나 드래그해 원하는 문장으로 이동")
+
+            ControlGroup {
+                jumpButton("처음", to: 0)
+                if last > 1 {
+                    jumpButton("중간", to: last / 2)
+                }
+                jumpButton("끝", to: last)
+            }
+            .fixedSize()
+        }
+    }
+
+    private func jumpButton(_ title: String, to index: Int) -> some View {
+        Button(title) { position = index }
+            .disabled(position == index)
+            .help("\(index + 1)번째 문장으로 이동")
     }
 
     private func contextLine(_ index: Int, previous: Bool) -> some View {
