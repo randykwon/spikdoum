@@ -1138,3 +1138,44 @@ import Testing
     #expect(lines.allSatisfy { $0.hint == "시작합니다." && $0.blockID == "en" })
     #expect(FocusedCueReader.sentences([blocks[1]], filter: .all).first?.hint == nil)
 }
+
+@Test @MainActor func coverageFollowsSameLengthSpeechCorrections() {
+    let cache = PresentationRenderCache()
+    let phrase = "Welcome to the architecture review."
+    let replacement = String(repeating: "x", count: phrase.count)
+    let suffix = String(repeating: " filler", count: 12)
+    var conversation = Conversation(title: "Speech revisions")
+    func coverage() -> [String: CueCardCoverageSummary] {
+        cache.coverageByCardID(markdown: "# Opening\n- " + phrase, conversation: conversation,
+            autoMentioned: [:], manualOverrides: [:], trackSpeech: true)
+    }
+    conversation.transcript = phrase + suffix
+    let matched = coverage()
+    conversation.transcript = replacement + suffix
+    let unmatched = coverage()
+    #expect(matched != unmatched)
+    conversation.transcriptSpans = [TranscriptSpan(date: Date(), start: 0, text: phrase)]
+    #expect(coverage() == matched)
+    conversation.transcriptSpans?[0].text = replacement
+    #expect(coverage() == unmatched)
+    conversation.translations = [TranslationEntry(source: "안녕하세요", translated: phrase)]
+    #expect(coverage() == matched)
+    conversation.translations?[0].translated = replacement
+    #expect(coverage() == unmatched)
+}
+
+@Test func previewDetectsSmallColorChanges() throws {
+    func fingerprint(_ green: UInt8) throws -> UInt64 {
+        var pixels = [UInt8](repeating: 255, count: 64 * 64 * 4)
+        pixels[1] = green
+        let provider = try #require(CGDataProvider(data: Data(pixels) as CFData))
+        let image = try #require(CGImage(width: 64, height: 64, bitsPerComponent: 8, bitsPerPixel: 32,
+            bytesPerRow: 256, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+        return try #require(PresentationSlidePreviewCapturer.quickFrameFingerprint(of: image))
+    }
+    let original = try fingerprint(255)
+    #expect(try fingerprint(255) == original)
+    #expect(try fingerprint(0) != original)
+}

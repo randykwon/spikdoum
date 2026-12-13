@@ -130,7 +130,7 @@ final class PresentationSlidePreviewCapturer: ObservableObject {
 
     private var refreshTask: Task<Void, Never>?
     private var immediateRefreshTask: Task<Void, Never>?
-    private var captureInFlight = false
+    private var activeRequest: UUID?
     private var lastWindowListRefreshAt: Date = .distantPast
     private var lastFrameFingerprint: UInt64? = nil
     private var lastCapturedWindowID: CGWindowID? = nil
@@ -146,19 +146,18 @@ final class PresentationSlidePreviewCapturer: ObservableObject {
     }
 
     func selectWindow(_ id: CGWindowID?) {
+        invalidateCapture()
         manualWindowID = id
         lastWindowListRefreshAt = .distantPast
         lastFrameFingerprint = nil
-        Task { [weak self] in
+        immediateRefreshTask = Task { [weak self] in
             await self?.captureOnce(forceRefreshWindowList: true)
         }
     }
 
     func startLivePreview(intervalMilliseconds: Int = 1800) {
         guard refreshTask == nil else {
-            Task { [weak self] in
-                await self?.captureOnce(forceRefreshWindowList: true)
-            }
+            triggerImmediateRefresh()
             return
         }
         if lastError != nil { lastError = nil }
@@ -176,6 +175,12 @@ final class PresentationSlidePreviewCapturer: ObservableObject {
     func stopLivePreview() {
         refreshTask?.cancel()
         refreshTask = nil
+        invalidateCapture()
+    }
+
+    private func invalidateCapture() {
+        activeRequest = nil
+        if isCapturing { isCapturing = false }
         immediateRefreshTask?.cancel()
         immediateRefreshTask = nil
     }
@@ -199,38 +204,28 @@ final class PresentationSlidePreviewCapturer: ObservableObject {
         await captureOnce(forceRefreshWindowList: true)
     }
 
-    /// Ultra-fast 64-bit FNV-1a fingerprint sampled on a coarse pixel grid off the MainActor
-    /// so unchanged slide frames never re-allocate NSImage or trigger SwiftUI canvas redraws.
-    nonisolated static func quickFrameFingerprint(of cgImage: CGImage) -> UInt64 {
-        let w = cgImage.width
-        let h = cgImage.height
-        var hash: UInt64 = 14695981039346656037
-        hash = (hash ^ UInt64(w)) &* 1099511628211
-        hash = (hash ^ UInt64(h)) &* 1099511628211
-        guard let provider = cgImage.dataProvider,
-              let cfData = provider.data,
-              let ptr = CFDataGetBytePtr(cfData) else {
-            return hash
-        }
-        let len = CFDataGetLength(cfData)
-        guard len > 0 else { return hash }
-        let stride = max(16, len / 1024)
-        var offset = 0
-        while offset < len {
-            hash = (hash ^ UInt64(ptr[offset])) &* 1099511628211
-            offset += stride
-        }
-        return hash
+    // Hash every channel off the main actor. Regular sample strides can miss
+    // entire color channels or a small annotation on an otherwise static slide.
+    nonisolated static func quickFrameFingerprint(of cgImage: CGImage) -> UInt64? {
+        guard let data = cgImage.dataProvider?.data, let bytes = CFDataGetBytePtr(data) else { return nil }
+        var hash = Hasher()
+        hash.combine(cgImage.width)
+        hash.combine(cgImage.height)
+        hash.combine(bytes: UnsafeRawBufferPointer(start: bytes, count: CFDataGetLength(data)))
+        return UInt64(truncatingIfNeeded: hash.finalize())
     }
 
     func captureOnce(forceRefreshWindowList: Bool = false) async {
-        guard !captureInFlight else { return }
-        captureInFlight = true
+        guard !Task.isCancelled, activeRequest == nil else { return }
+        let request = UUID()
+        activeRequest = request
         let showSpinner = (latestImage == nil)
         if showSpinner && !isCapturing { isCapturing = true }
         defer {
-            captureInFlight = false
-            if isCapturing { isCapturing = false }
+            if activeRequest == request {
+                activeRequest = nil
+                if isCapturing { isCapturing = false }
+            }
         }
 
         let needsListRefresh = forceRefreshWindowList
@@ -240,6 +235,7 @@ final class PresentationSlidePreviewCapturer: ObservableObject {
         do {
             if needsListRefresh {
                 let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
+                guard activeRequest == request, !Task.isCancelled else { return }
                 let ownBundle = Bundle.main.bundleIdentifier ?? "dev.spikdoum.app"
                 let ignoredBundles: Set<String> = [
                     ownBundle,
@@ -336,7 +332,7 @@ final class PresentationSlidePreviewCapturer: ObservableObject {
             config.showsCursor = false
             config.scalesToFit = true
 
-            let captured: (image: CGImage, fingerprint: UInt64) = try await Task.detached(priority: .utility) {
+            let captured: (image: CGImage, fingerprint: UInt64?) = try await Task.detached(priority: .utility) {
                 let cgImage = try await SCScreenshotManager.captureImage(
                     contentFilter: filter,
                     configuration: config
@@ -345,6 +341,7 @@ final class PresentationSlidePreviewCapturer: ObservableObject {
                 return (cgImage, fp)
             }.value
 
+            guard activeRequest == request, !Task.isCancelled else { return }
             // Skip allocating NSImage and redrawing SwiftUI when slide pixels did not change!
             if lastCapturedWindowID == chosenInfo.id,
                let prevFP = lastFrameFingerprint,
@@ -363,6 +360,7 @@ final class PresentationSlidePreviewCapturer: ObservableObject {
             lastUpdatedAt = Date()
             if lastError != nil { lastError = nil }
         } catch {
+            guard activeRequest == request, !Task.isCancelled else { return }
             let desc = error.localizedDescription
             let lower = desc.lowercased()
             if !CGPreflightScreenCaptureAccess()

@@ -133,3 +133,15 @@ import Testing
     #expect(!flushed.waitingForSentences)
     #expect(flushed.source == "Unfinished fragment")
 }
+
+@Test func translationWakeUsesEarlierOfSilenceAndMaximumWait() {
+    let now = Date(timeIntervalSince1970: 1000)
+    func delay(_ age: Double, _ batchAge: Double?) -> Double {
+        TranslationPolicy.flushDelay(now: now, lastChange: now.addingTimeInterval(-age),
+            batchStarted: batchAge.map { now.addingTimeInterval(-$0) }, silenceSeconds: 2, maxWaitSeconds: 6)
+    }
+    #expect(delay(0.5, nil) == 1.5)
+    #expect(delay(0.25, 5.5) == 0.5)
+    #expect(delay(0, 7) == 0)
+    #expect(delay(3, 4) == 0)
+}
