@@ -1591,10 +1591,14 @@ struct PresentationWorkspaceView: View {
                                 ? ((model.sourceLanguageSpec?.code ?? model.lastFixedLanguage).hasPrefix("ko") ? .korean : .english)
                                 : effectiveFilter
                             let key = "\(model.selectedID?.uuidString ?? "")-\(card.id)-\(spokenFilter.rawValue)"
+                            let progress = Binding<Int>(
+                                get: { readingPositions[key] ?? 0 },
+                                set: { readingPositions[key] = $0 }
+                            )
+                            let nextTitle: String? = cards.indices.contains(activeIndex + 1) ? cards[activeIndex + 1].title : nil
                             FocusedCueReader(content: formatted, filter: spokenFilter, coverage: coverage,
                                              fontSize: CGFloat(session.cueCardFontSize),
-                                             position: $readingPositions[key, default: 0],
-                                             nextTitle: cards.indices.contains(activeIndex + 1) ? cards[activeIndex + 1].title : nil)
+                                             position: progress, nextTitle: nextTitle)
                                 .id(key)
                         } else {
                     // Scrollable Card Body with Comfortable Measure (clean card-unit coverage without per-line noise)
