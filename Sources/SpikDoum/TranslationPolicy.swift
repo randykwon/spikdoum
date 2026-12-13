@@ -145,8 +145,14 @@ enum TranslationPolicy {
         }
         return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
+    static func flushDelay(now: Date, lastChange: Date, batchStarted: Date?, silenceSeconds: TimeInterval, maxWaitSeconds: TimeInterval) -> TimeInterval {
+        let silence = silenceSeconds - now.timeIntervalSince(lastChange)
+        let remaining = batchStarted.map { maxWaitSeconds - now.timeIntervalSince($0) } ?? .infinity
+        return max(0, min(silence, remaining))
+    }
+
     static func shouldFlush(now: Date, lastChange: Date, batchStarted: Date?, silenceSeconds: TimeInterval = 2, maxWaitSeconds: TimeInterval = 6) -> Bool {
-        now.timeIntervalSince(lastChange) >= silenceSeconds || batchStarted.map { now.timeIntervalSince($0) >= maxWaitSeconds } == true
+        flushDelay(now: now, lastChange: lastChange, batchStarted: batchStarted, silenceSeconds: silenceSeconds, maxWaitSeconds: maxWaitSeconds) == 0
     }
     static func isCurrent(_ work: TranslationWork, transcript: String) -> Bool {
         transcript.hasPrefix(work.prefix)

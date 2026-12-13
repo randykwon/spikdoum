@@ -30,14 +30,34 @@ final class PresentationRenderCache {
     private var cachedCards: [PresentationCueCard] = []
     private var cachedFormattedByID: [String: CueCardFormattedContent] = [:]
 
+    // Keep shared Swift storage so same-length STT revisions invalidate both consumers.
+    private struct SpeechKey: Equatable {
+        let transcript: String
+        let spans: [TranscriptSpan]
+        let translations: [TranslationEntry]
+
+        init(_ conversation: Conversation?) {
+            spans = conversation?.transcriptSpans ?? []
+            transcript = spans.isEmpty ? conversation?.transcript ?? "" : ""
+            translations = conversation?.translations ?? []
+        }
+    }
+    private var speechCache: (key: SpeechKey, corpus: CueCardSpeechTracker.PreparedCorpus)?
+
+    func preparedSpeech(for conversation: Conversation?) -> CueCardSpeechTracker.PreparedCorpus {
+        let key = SpeechKey(conversation)
+        if let speechCache, speechCache.key == key { return speechCache.corpus }
+        let text = CueCardSpeechTracker.presenterSpokenCorpus(
+            transcript: key.transcript, spans: key.spans, translations: key.translations
+        )
+        let corpus = CueCardSpeechTracker.prepareCorpus(text)
+        speechCache = (key, corpus)
+        return corpus
+    }
+
     private struct CoverageKey: Equatable {
         var markdown: String
-        var transcriptLen: Int
-        var transcriptSuffix: String
-        var spansCount: Int
-        var lastSpanLen: Int
-        var translationsCount: Int
-        var lastTranslationLen: Int
+        var speech: SpeechKey
         var autoMentioned: [String: Date]
         var manualOverrides: [String: Bool]
     }
@@ -86,17 +106,9 @@ final class PresentationRenderCache {
         ensureNotesParsed(markdown)
         guard !cachedCards.isEmpty else { return [:] }
 
-        let transcript = conversation?.transcript ?? ""
-        let spans = conversation?.transcriptSpans ?? []
-        let translations = conversation?.translations ?? []
         let key = CoverageKey(
             markdown: markdown,
-            transcriptLen: transcript.count,
-            transcriptSuffix: String(transcript.suffix(64)),
-            spansCount: spans.count,
-            lastSpanLen: spans.last?.text.count ?? 0,
-            translationsCount: translations.count,
-            lastTranslationLen: translations.last?.translated.count ?? 0,
+            speech: SpeechKey(conversation),
             autoMentioned: autoMentioned,
             manualOverrides: manualOverrides
         )
@@ -104,13 +116,7 @@ final class PresentationRenderCache {
             return cachedCoverageByID
         }
 
-        let corpusText = CueCardSpeechTracker.presenterSpokenCorpus(
-            transcript: transcript,
-            spans: conversation?.transcriptSpans,
-            translations: conversation?.translations,
-            liveInterim: nil
-        )
-        let prepared = CueCardSpeechTracker.prepareCorpus(corpusText)
+        let prepared = preparedSpeech(for: conversation)
         var map: [String: CueCardCoverageSummary] = [:]
         map.reserveCapacity(cachedCards.count)
         for card in cachedCards {
@@ -967,7 +973,7 @@ extension AppModel {
               !pptSlideSync.isImportingNotes else { return }
 
         let session = activePresentation
-        let cards = PresentationNotesParser.parse(session.notesMarkdown)
+        let cards = cachedParsedCueCards(for: session.notesMarkdown)
         guard !cards.isEmpty else {
             if !automatic { presentationError = "반영할 발표 큐카드 메모가 없습니다." }
             return
@@ -1082,14 +1088,7 @@ extension AppModel {
         guard !cards.isEmpty else { return }
         lastCueCoverageSyncAt = now
 
-        let convo = conversations[index]
-        let corpusText = CueCardSpeechTracker.presenterSpokenCorpus(
-            transcript: convo.transcript,
-            spans: convo.transcriptSpans,
-            translations: convo.translations,
-            liveInterim: nil
-        )
-        let prepared = CueCardSpeechTracker.prepareCorpus(corpusText)
+        let prepared = presentationRenderCache.preparedSpeech(for: conversations[index])
         let newlyMatched = CueCardSpeechTracker.detectNewlyMentionedCueKeys(
             cards: cards,
             corpus: prepared,
@@ -1140,7 +1139,7 @@ extension AppModel {
 
     private func currentSlideContext() -> (number: Int?, title: String?) {
         guard perspective == .presentation else { return (nil, nil) }
-        let cards = PresentationNotesParser.parse(activePresentation.notesMarkdown)
+        let cards = cachedParsedCueCards(for: activePresentation.notesMarkdown)
         if let pptSlide = pptSlideSync.currentSlideNumber {
             let idx = pptSlide - 1
             let title = cards.indices.contains(idx) ? cards[idx].title : nil

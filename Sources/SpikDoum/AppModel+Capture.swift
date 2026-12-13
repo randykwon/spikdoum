@@ -444,7 +444,7 @@ extension AppModel {
         sttStatus = "듣기 중지"
         summaryTask?.cancel(); summaryDebounce?.cancel(); summaryToken = UUID()
         scriptToken = UUID()
-        translationDebounce?.cancel(); translationDebounce = nil
+        cancelTranslationTimers()
         translationWatchdog?.cancel(); translationBatchStartedAt = nil
         translationRetryCount = 0; translationRetryAfter = .distantPast
         translationTask?.cancel(); translationToken = UUID()

@@ -11,7 +11,16 @@ extension AppModel {
         return simpleFastMode ? 4.5 : 6.0
     }
 
+    func cancelTranslationTimers() {
+        translationDebounce?.cancel()
+        translationDebounce = nil
+        translationFlushTask?.cancel()
+        translationFlushTask = nil
+    }
+
     func scheduleTranslation(immediate: Bool = false) {
+        translationFlushTask?.cancel()
+        translationFlushTask = nil
         if immediate {
             translationDebounce?.cancel()
             translationDebounce = nil
@@ -64,7 +73,18 @@ extension AppModel {
             if translationBatchStartedAt == nil { translationBatchStartedAt = Date() }
             let waitingStatus = simpleFastMode ? "심플 패스트 · 한 문장 모으는 중" : "한 문장 모으는 중…"
             if translationStatus != waitingStatus { translationStatus = waitingStatus }
-            scheduleTranslation()
+            // New speech wakes the normal debounce. Silence needs only one deadline.
+            let delay = TranslationPolicy.flushDelay(
+                now: Date(), lastChange: lastTranscriptChange, batchStarted: translationBatchStartedAt,
+                silenceSeconds: translationSilenceFlushSeconds, maxWaitSeconds: translationMaxWaitSeconds
+            )
+            translationFlushTask?.cancel()
+            translationFlushTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(delay))
+                guard !Task.isCancelled, let self else { return }
+                self.translationFlushTask = nil
+                self.translateLatest(automatic: true)
+            }
             return
         }
         let source = work.source
@@ -104,26 +124,8 @@ extension AppModel {
                     self.translationWatchdog?.cancel()
                     self.translating = false
                     if self.translationError == nil {
-                        let hasMorePending: Bool = {
-                            guard let current = self.current, current.archivedAt == nil else { return false }
-                            let nextFlush = !self.listening || TranslationPolicy.shouldFlush(
-                                now: Date(),
-                                lastChange: self.lastTranscriptChange,
-                                batchStarted: self.translationBatchStartedAt,
-                                silenceSeconds: self.translationSilenceFlushSeconds,
-                                maxWaitSeconds: self.translationMaxWaitSeconds
-                            )
-                            let next = TranslationPolicy.plan(
-                                transcript: self.stableCloudTranscript ?? current.transcript,
-                                entries: current.translations ?? [],
-                                flush: nextFlush,
-                                targetLanguage: self.targetLanguage,
-                                minSentences: 1,
-                                maxSentences: 1
-                            )
-                            return !next.waitingForSentences && !next.source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        }()
-                        self.scheduleTranslation(immediate: hasMorePending)
+                        // Plan the remaining text once, including any STT revisions during translation.
+                        self.scheduleTranslation(immediate: true)
                     }
                 }
             }
@@ -257,11 +259,10 @@ extension AppModel {
             delay = Double(translationRetryCount * 2)
         }
         translationRetryAfter = Date().addingTimeInterval(delay)
-        translationDebounce?.cancel()
+        cancelTranslationTimers()
         translationDebounce = Task { [weak self] in
-            guard let self else { return }
             try? await Task.sleep(for: .seconds(delay))
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, let self else { return }
             self.translationDebounce = nil
             self.translateLatest(automatic: true)
         }

@@ -268,9 +268,10 @@ final class SlideCueOverlay: ObservableObject {
 
     func select(_ index: Int) {
         guard items.indices.contains(index) else { return }
+        let previousRange = visibleIndices
         reviewing = checked.contains(items[index].id)
         current = index
-        redraw()
+        refreshSelection(previousRange: previousRange)
     }
 
     static func badgeRange(current: Int, count: Int) -> Range<Int> {
@@ -291,7 +292,6 @@ final class SlideCueOverlay: ObservableObject {
     func check(_ index: Int) {
         guard items.indices.contains(index), let model, model.activePresentation.activeCardIndex == currentPage else { return }
         let previousRange = visibleIndices
-        let previousReview = reviewing ? current : nil
         reviewing = false
         let id = items[index].id
         if checked.contains(id) {
@@ -302,15 +302,23 @@ final class SlideCueOverlay: ObservableObject {
             current = Self.nextUnchecked(after: index, items: items, checked: checked) ?? index
         }
         model.updatePresentation(saveImmediately: true) { $0.checkedSlideCues = checked }
-        if placing != nil || previousRange != visibleIndices { redraw(); return }
+        refreshSelection(previousRange: previousRange)
+    }
+
+    private func refreshSelection(previousRange: Range<Int>) {
+        guard previousRange == visibleIndices, placing == nil, dragging == nil,
+              !badges.isEmpty else { redraw(); return }
+        // Preserve panel positions and pulse layers when navigating within five cues.
         for (number, badge) in badges {
-            guard let view = badge.contentView as? SlideBadgeView else { continue }
-            view.done = checked.contains(items[number].id)
-            view.current = number == current && !view.done
+            guard items.indices.contains(number), let view = badge.contentView as? SlideBadgeView else { continue }
+            let done = checked.contains(items[number].id)
+            let active = number == current && (!done || reviewing)
+            guard view.done != done || view.current != active || displayedTip == number else { continue }
+            view.done = done
+            view.current = active
             view.needsDisplay = true
+            updateOpacity(number, hovering: false)
         }
-        if let previousReview, previousReview != index { updateOpacity(previousReview, hovering: false) }
-        updateOpacity(index, hovering: false)
         restingPointer = NSEvent.mouseLocation
         dismissTip()
     }

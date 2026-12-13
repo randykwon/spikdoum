@@ -656,7 +656,7 @@ final class AppModel: ObservableObject {
     }
 
     func reloadTranslationEngineAfterSettingsChange() {
-        translationDebounce?.cancel(); translationDebounce = nil
+        cancelTranslationTimers()
         translationWatchdog?.cancel()
         translationTask?.cancel()
         translationToken = UUID()
@@ -807,7 +807,7 @@ final class AppModel: ObservableObject {
     func selectTargetLanguage(_ code: String) {
         guard code != targetLanguage else { return }
         targetLanguage = code
-        translationDebounce?.cancel(); translationDebounce = nil
+        cancelTranslationTimers()
         translationWatchdog?.cancel()
         translationTask?.cancel()
         translationToken = UUID()
@@ -879,6 +879,7 @@ final class AppModel: ObservableObject {
     @Published var translationSource = ""
     @Published var translationError: String?
     var translationTask: Task<Void, Never>?
+    var translationFlushTask: Task<Void, Never>?
     var translationDebounce: Task<Void, Never>?
     var translationWatchdog: Task<Void, Never>?
     var translationBatchStartedAt: Date?
@@ -1032,7 +1033,7 @@ final class AppModel: ObservableObject {
         let initialLang = language
         pptSlideSync.onSlideChange = { [weak self] slideNumber in
             guard let self, self.perspective == .presentation else { return }
-            let cards = PresentationNotesParser.parse(self.activePresentation.notesMarkdown)
+            let cards = self.cachedParsedCueCards(for: self.activePresentation.notesMarkdown)
             guard !cards.isEmpty else { return }
             let targetIndex = min(max(0, slideNumber - 1), cards.count - 1)
             if self.activePresentation.activeCardIndex != targetIndex {
