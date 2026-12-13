@@ -24,6 +24,7 @@ struct PresentationWorkspaceView: View {
     @StateObject private var readingPositions = CueReadingPositions()
     @StateObject private var cueOverlay = PPTCueOverlay()
     @State private var showingCardReadabilityPopover = false
+    @AppStorage("presentationShowCardStripV1") private var showCardStrip = false
     @State private var showOnlyUnmentionedCues = false
     @State private var quickEditingCardIndex: Int? = nil
     @State private var accessoryTab: PresentationAccessoryTab = .tools
@@ -165,6 +166,10 @@ struct PresentationWorkspaceView: View {
                     .shadow(color: .black.opacity(0.16), radius: 10, x: -4)
                     .padding(6)
             }
+        }
+        .onChange(of: activeIndex) { _, _ in
+            focusedCueBlockID = nil
+            quickEditingCardIndex = nil
         }
         .onChange(of: activeCard?.index, initial: true) { _, _ in
             model.cuePageStartedAt = Date()
@@ -1138,6 +1143,58 @@ struct PresentationWorkspaceView: View {
         }
     }
 
+    private func cardStrip(_ coverageByCardID: [String: CueCardCoverageSummary]) -> some View {
+        let mentionedCardCount = cards.filter { coverageByCardID[$0.id]?.isCardMentioned == true }.count
+        let displayedStripCards: [PresentationCueCard] = {
+            guard showOnlyUnmentionedCues, cueCardTrackSpeech else { return cards }
+            let filtered = cards.filter { $0.index == activeIndex || coverageByCardID[$0.id]?.isCardMentioned != true }
+            return filtered.isEmpty ? cards : filtered
+        }()
+        // Auto-Scrolling Section Strip with Card-Unit Coverage Indicators
+        return HStack(spacing: 6) {
+            if cueCardTrackSpeech && !cards.isEmpty {
+                let allMentioned = mentionedCardCount == cards.count
+                Label("\(mentionedCardCount)/\(cards.count)", systemImage: allMentioned ? "checkmark.seal.fill" : "checkmark.circle")
+                    .font(.caption2.bold().monospacedDigit())
+                    .padding(.horizontal, 8).padding(.vertical, 5)
+                    .background(
+                        (allMentioned ? Color.green : (mentionedCardCount > 0 ? Color.teal : Color.secondary)).opacity(0.13),
+                        in: Capsule()
+                    )
+                    .foregroundStyle(allMentioned ? .green : (mentionedCardCount > 0 ? .teal : .secondary))
+                    .help("전체 큐카드 중 언급 완료된 카드 수")
+            }
+
+            ScrollViewReader { stripProxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(displayedStripCards) { card in
+                            let isSelected = card.index == activeIndex
+                            let spent = session.sectionElapsed[card.id] ?? 0
+                            let isSectionOver = card.targetSeconds.map { spent > $0 } ?? false
+                            let chipStatus = coverageByCardID[card.id]?.cardStatus ?? .unmentioned
+                            cueCardStripChip(
+                                card: card,
+                                chipStatus: chipStatus,
+                                isSelected: isSelected,
+                                isSectionOver: isSectionOver
+                            )
+                            .id(card.id)
+                        }
+                    }
+                    .padding(.vertical, 1)
+                }
+                .onChange(of: activeIndex, initial: true) { _, newIdx in
+                    if cards.indices.contains(newIdx) {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            stripProxy.scrollTo(cards[newIdx].id, anchor: .center)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private func cueCardPresentationView(fontBinding: Binding<Double>) -> some View {
         let autoMentioned = session.resolvedAutoMentionedCues
         let manualOverrides = session.resolvedSpokenCueOverrides
@@ -1148,13 +1205,6 @@ struct PresentationWorkspaceView: View {
             manualOverrides: manualOverrides,
             trackSpeech: cueCardTrackSpeech
         )
-        let mentionedCardCount = cards.filter { coverageByCardID[$0.id]?.isCardMentioned == true }.count
-        let unmentionedCardCount = max(0, cards.count - mentionedCardCount)
-        let displayedStripCards: [PresentationCueCard] = {
-            guard showOnlyUnmentionedCues, cueCardTrackSpeech else { return cards }
-            let filtered = cards.filter { $0.index == activeIndex || coverageByCardID[$0.id]?.isCardMentioned != true }
-            return filtered.isEmpty ? cards : filtered
-        }()
         let nextUnmentionedCard: PresentationCueCard? = {
             guard cueCardTrackSpeech else { return nil }
             if let after = cards.first(where: { $0.index > activeIndex && coverageByCardID[$0.id]?.isCardMentioned != true }) {
@@ -1164,52 +1214,8 @@ struct PresentationWorkspaceView: View {
         }()
 
         return VStack(alignment: .leading, spacing: 10) {
-            // Auto-Scrolling Section Strip with Card-Unit Coverage Indicators
-            HStack(spacing: 6) {
-                if cueCardTrackSpeech && !cards.isEmpty {
-                    let allMentioned = mentionedCardCount == cards.count
-                    Label("\(mentionedCardCount)/\(cards.count)", systemImage: allMentioned ? "checkmark.seal.fill" : "checkmark.circle")
-                        .font(.caption2.bold().monospacedDigit())
-                        .padding(.horizontal, 8).padding(.vertical, 5)
-                        .background(
-                            (allMentioned ? Color.green : (mentionedCardCount > 0 ? Color.teal : Color.secondary)).opacity(0.13),
-                            in: Capsule()
-                        )
-                        .foregroundStyle(allMentioned ? .green : (mentionedCardCount > 0 ? .teal : .secondary))
-                        .help("전체 큐카드 중 언급 완료된 카드 수")
-                }
-
-                ScrollViewReader { stripProxy in
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            ForEach(displayedStripCards) { card in
-                                let isSelected = card.index == activeIndex
-                                let spent = session.sectionElapsed[card.id] ?? 0
-                                let isSectionOver = card.targetSeconds.map { spent > $0 } ?? false
-                                let chipStatus = coverageByCardID[card.id]?.cardStatus ?? .unmentioned
-                                cueCardStripChip(
-                                    card: card,
-                                    chipStatus: chipStatus,
-                                    isSelected: isSelected,
-                                    isSectionOver: isSectionOver
-                                )
-                                .id(card.id)
-                            }
-                        }
-                        .padding(.vertical, 1)
-                    }
-                    .onChange(of: activeIndex) { _, newIdx in
-                        if cards.indices.contains(newIdx) {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                stripProxy.scrollTo(cards[newIdx].id, anchor: .center)
-                            }
-                        }
-                        focusedCueBlockID = nil
-                        if quickEditingCardIndex != nil {
-                            quickEditingCardIndex = nil
-                        }
-                    }
-                }
+            if showCardStrip {
+                cardStrip(coverageByCardID)
             }
 
             // Main High-Readability Cue Card Surface
@@ -1333,20 +1339,23 @@ struct PresentationWorkspaceView: View {
                                 .help("아직 언급하지 않은 다음 큐카드로 바로 이동합니다")
                             }
 
-                            Button {
-                                showOnlyUnmentionedCues.toggle()
-                            } label: {
-                                Label(
-                                    showOnlyUnmentionedCues ? "미언급 카드 ON" : "미언급 카드 (\(unmentionedCardCount))",
-                                    systemImage: showOnlyUnmentionedCues ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle"
-                                )
-                                .font(.caption2.weight(.semibold).monospacedDigit())
-                                .padding(.horizontal, 7).padding(.vertical, 3)
-                                .background(showOnlyUnmentionedCues ? Color.orange : Color.secondary.opacity(0.10), in: Capsule())
-                                .foregroundStyle(showOnlyUnmentionedCues ? .white : .secondary)
+                            if showCardStrip {
+                                let unmentionedCardCount = cards.filter { coverageByCardID[$0.id]?.isCardMentioned != true }.count
+                                Button {
+                                    showOnlyUnmentionedCues.toggle()
+                                } label: {
+                                    Label(
+                                        showOnlyUnmentionedCues ? "미언급 카드 ON" : "미언급 카드 (\(unmentionedCardCount))",
+                                        systemImage: showOnlyUnmentionedCues ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle"
+                                    )
+                                    .font(.caption2.weight(.semibold).monospacedDigit())
+                                    .padding(.horizontal, 7).padding(.vertical, 3)
+                                    .background(showOnlyUnmentionedCues ? Color.orange : Color.secondary.opacity(0.10), in: Capsule())
+                                    .foregroundStyle(showOnlyUnmentionedCues ? .white : .secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .help("상단 큐카드 목록에서 아직 언급하지 않은 카드만 필터링합니다")
                             }
-                            .buttonStyle(.plain)
-                            .help("상단 큐카드 목록에서 아직 언급하지 않은 카드만 필터링합니다")
                         }
 
                         // Auto-shown Bilingual Filter (when card contains both Korean & English)
@@ -1418,11 +1427,14 @@ struct PresentationWorkspaceView: View {
                                         cueCardHighlightMetrics = true
                                         cueCardFocusMode = false
                                         cueCardTrackSpeech = true
+                                        showCardStrip = false
                                         showOnlyUnmentionedCues = false
                                         hideUpcomingHighlightsPanel = false
                                     }
                                     .controlSize(.small)
                                 }
+
+                                Toggle("상단에 전체 큐카드 목록 표시", isOn: $showCardStrip)
 
                                 VStack(alignment: .leading, spacing: 6) {
                                     Text("줄 간격 · 여백")
