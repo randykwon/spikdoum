@@ -37,3 +37,29 @@ import Testing
     #expect(FocusedCueReader.contextRange(position: 11, count: 12) == 8..<12)
     #expect(FocusedCueReader.contextRange(position: 1, count: 3) == 0..<3)
 }
+
+@MainActor
+@Test func pptOverlayKoreanColumn() throws {
+    let cards = PresentationNotesParser.parse("""
+    # 소개
+    Welcome to the event.
+    행사에 오신 것을 환영합니다.
+    Let us start.
+    시작하겠습니다.
+    # 구분
+    [English Script]
+    Welcome to the event.
+    [한국어 대본]
+    오늘은 발표를 시작합니다.
+    [예상 질문 | Anticipated Questions]
+    얼마인가요?
+    """)
+    let first = CueCardReadabilityFormatter.format(try #require(cards.first))
+    let lines = FocusedCueReader.sentences(first.blocks, filter: .english)
+    #expect(OverlayKoreanNotes(blocks: first.blocks, lines: lines).paired)
+    #expect(lines.compactMap(\.hint) == ["행사에 오신 것을 환영합니다.", "시작하겠습니다."])
+    let last = CueCardReadabilityFormatter.format(try #require(cards.last))
+    let reference = OverlayKoreanNotes(blocks: last.blocks, lines: FocusedCueReader.sentences(last.blocks, filter: .english))
+    #expect(!reference.paired)
+    #expect(reference.paragraphs == ["오늘은 발표를 시작합니다."])
+}

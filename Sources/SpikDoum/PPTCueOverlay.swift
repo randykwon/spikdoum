@@ -99,6 +99,7 @@ private struct OverlayReader: View {
     @AppStorage("overlayCueFont") private var size = 28.0
     @AppStorage("overlayCueOpacity") private var opacity = 0.90
 
+    @AppStorage("overlayShowKorean") private var showKorean = true
     @State private var adjustingOpacity = false
 
     private var transparency: Binding<Double> {
@@ -127,6 +128,11 @@ private struct OverlayReader: View {
         let session = model.activePresentation
         let cards = model.presentationRenderCache.cards(for: session.notesMarkdown)
         let page = min(max(0, session.activeCardIndex), max(0, cards.count - 1))
+        let content = cards.indices.contains(page)
+            ? model.presentationRenderCache.formattedCard(for: cards[page], in: session.notesMarkdown) : nil
+        let selected = CueCardLanguageFilter(rawValue: language) ?? .all
+        let filter: CueCardLanguageFilter = content?.isBilingual != true ? .all : (selected != .all ? selected :
+            ((model.sourceLanguageSpec?.code ?? model.lastFixedLanguage).hasPrefix("ko") ? .korean : .english))
         VStack(alignment: .leading, spacing: 4) {
             Group {
                 if adjustingOpacity {
@@ -151,6 +157,16 @@ private struct OverlayReader: View {
                             Button(action: moveScreen) { Image(systemName: "display.2") }
                                 .help("다음 모니터로 이동")
                         }
+                        if let content, content.isBilingual, filter == .english {
+                            Button { showKorean.toggle() } label: {
+                                Text("한글")
+                                    .foregroundStyle(showKorean ? Color.mint : .white)
+                                    .padding(.horizontal, 5)
+                                    .frame(height: 22)
+                                    .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
+                            }
+                            .help(showKorean ? "한국어 대본 숨기기" : "오른쪽에 한국어 대본 표시")
+                        }
                         Button { size = max(18, size - 2) } label: { Image(systemName: "textformat.size.smaller") }
                             .help("글자 작게")
                         Button { size = min(48, size + 2) } label: { Image(systemName: "textformat.size.larger") }
@@ -165,13 +181,9 @@ private struct OverlayReader: View {
             .font(.system(size: 12, weight: .semibold))
             .frame(height: 22)
             .background(.black.opacity(0.55 * (1 - opacity)), in: RoundedRectangle(cornerRadius: 7))
-            if cards.indices.contains(page) {
+            if let content {
                 let card = cards[page]
-                let content = model.presentationRenderCache.formattedCard(for: card, in: session.notesMarkdown)
-                let selected = CueCardLanguageFilter(rawValue: language) ?? .all
-                let filter: CueCardLanguageFilter = !content.isBilingual ? .all : (selected != .all ? selected :
-                    ((model.sourceLanguageSpec?.code ?? model.lastFixedLanguage).hasPrefix("ko") ? .korean : .english))
-                OverlaySentences(content: content, filter: filter, size: size,
+                OverlaySentences(content: content, filter: filter, size: size, showKorean: showKorean,
                                  position: positions.binding(session: model.selectedID, card: card.id, filter: filter),
                                  sync: sync)
                     .id("\(model.selectedID?.uuidString ?? "")-\(card.id)-\(filter.rawValue)")
@@ -190,31 +202,42 @@ private struct OverlayReader: View {
     }
 }
 
+struct OverlayKoreanNotes {
+    let paragraphs: [String]
+    let paired: Bool
+
+    init(blocks: [CueCardDisplayBlock], lines: [FocusedCueReader.Line]) {
+        let korean = blocks.compactMap { block -> String? in
+            guard case .cuePoint(_, _, _, .korean) = block.kind else { return nil }
+            return block.plainSpokenText
+        }
+        paired = !lines.isEmpty && lines.allSatisfy { $0.hint != nil }
+        paragraphs = korean
+    }
+}
+
 private struct OverlaySentences: View {
     let content: CueCardFormattedContent
     let filter: CueCardLanguageFilter
     let size: CGFloat
+    let showKorean: Bool
     @Binding var position: Int
     @ObservedObject var sync: PPTSlideSyncMonitor
     @State private var lines: [FocusedCueReader.Line] = []
+    @State private var notes: OverlayKoreanNotes?
 
     var body: some View {
         VStack(spacing: 4) {
             if lines.indices.contains(position) {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 7) {
-                            ForEach(FocusedCueReader.contextRange(position: position, count: lines.count), id: \.self) { index in
-                                sentence(index).id(index)
-                            }
+                GeometryReader { geometry in
+                    HStack(spacing: 8) {
+                        script
+                        if showKorean, let notes, !notes.paragraphs.isEmpty {
+                            koreanColumn(notes)
+                                .frame(width: min(300, geometry.size.width * 0.30))
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .onChange(of: position, initial: true) { _, index in
-                        proxy.scrollTo(index, anchor: UnitPoint(x: 0.5, y: 0.32))
                     }
                 }
-                .frame(maxHeight: .infinity)
             } else {
                 Text("이 페이지에 읽을 문장이 없습니다.").frame(maxHeight: .infinity)
             }
@@ -246,8 +269,52 @@ private struct OverlaySentences: View {
         }
         .onChange(of: content.blocks, initial: true) { _, blocks in
             lines = FocusedCueReader.sentences(blocks, filter: filter)
+            notes = filter == .english ? OverlayKoreanNotes(blocks: blocks, lines: lines) : nil
             if position >= lines.count { position = max(0, lines.count - 1) }
         }
+    }
+
+    private var script: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 7) {
+                    ForEach(FocusedCueReader.contextRange(position: position, count: lines.count), id: \.self) { index in
+                        sentence(index).id(index)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .onChange(of: position, initial: true) { _, index in
+                proxy.scrollTo(index, anchor: UnitPoint(x: 0.5, y: 0.32))
+            }
+        }
+        .frame(maxHeight: .infinity)
+    }
+
+    private func koreanColumn(_ notes: OverlayKoreanNotes) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(notes.paired ? "한국어 · 현재 문단" : "한국어 대본")
+                .font(.caption.bold())
+                .foregroundStyle(.mint)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    if notes.paired, let hint = lines[position].hint {
+                        Text(hint).fontWeight(.medium)
+                    } else {
+                        ForEach(notes.paragraphs.indices, id: \.self) { index in
+                            Text(notes.paragraphs[index])
+                        }
+                    }
+                }
+                .font(.system(size: min(19, max(13, size * 0.55))))
+                .lineSpacing(3)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .id(notes.paired ? lines[position].blockID : "reference")
+        }
+        .padding(8)
+        .background(.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 8))
     }
 
     private func jump(_ label: String, to target: Int) -> some View {
