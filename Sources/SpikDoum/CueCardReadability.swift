@@ -187,12 +187,21 @@ enum CueCardReadabilityFormatter {
     private struct QuestionSection {
         var lines: [String] = []
         var active = false
+        var awaitingAnswer = false
 
         mutating func consume(_ line: String) -> Bool {
             if let payload = questionPayload(line) {
                 active = payload.isEmpty
+                awaitingAnswer = !active
                 if !active { lines.append(payload) }
                 return true
+            }
+            if awaitingAnswer {
+                awaitingAnswer = false
+                if line.range(of: #"(?i)^(?:\*\*)?(?:답변|예상 답변|모범 답변|A|Answer)\s*[.：:]"#, options: .regularExpression) != nil {
+                    lines.append(line)
+                    return true
+                }
             }
             guard active else { return false }
             let heading = parseSectionHeader(line) ?? line
@@ -260,6 +269,7 @@ enum CueCardReadabilityFormatter {
         var slidePreviewNotes: [String] = []
         var stageNotes: [String] = []
         questions.active = false
+        questions.awaitingAnswer = false
         for rawNote in card.nativeNotes {
             let trimmed = rawNote.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }

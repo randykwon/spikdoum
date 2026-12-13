@@ -1616,8 +1616,13 @@ struct PresentationWorkspaceView: View {
                                     .id("cue-card-scroll-top")
                                 if visibleBlocks.isEmpty && formatted.stageNotes.isEmpty && formatted.slidePreviewNotes.isEmpty {
                                     VStack(alignment: .leading, spacing: 8) {
-                                        Text(formatted.blocks.isEmpty ? "이 큐카드에 아직 내용이 없습니다." : "선택한 언어 필터에 해당하는 문장이 없습니다.")
-                                            .foregroundStyle(.secondary)
+                                        if formatted.blocks.isEmpty && !formatted.anticipatedQuestions.isEmpty {
+                                            Text("아래 예상 질문을 펼쳐 확인하세요.")
+                                                .foregroundStyle(.secondary)
+                                        } else {
+                                            Text(formatted.blocks.isEmpty ? "이 큐카드에 아직 내용이 없습니다." : "선택한 언어 필터에 해당하는 문장이 없습니다.")
+                                                .foregroundStyle(.secondary)
+                                        }
                                         HStack(spacing: 8) {
                                             if !formatted.blocks.isEmpty && cueCardLanguageFilter != .all {
                                                 Button("전체 언어로 보기") {
