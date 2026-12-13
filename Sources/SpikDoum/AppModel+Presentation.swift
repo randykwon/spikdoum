@@ -398,6 +398,7 @@ extension AppModel {
     }
 
     func startPresentation() {
+        cuePageStartedAt = Date()
         startPresentationTimer()
         setSlidePreviewPanelVisible(true)
         if !listening && !starting {

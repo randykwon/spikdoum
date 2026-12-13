@@ -150,6 +150,12 @@ struct PresentationWorkspaceView: View {
                     .layoutPriority(1)
             }
         }
+        .onChange(of: activeCard?.index, initial: true) { _, _ in
+            model.cuePageStartedAt = Date()
+        }
+        .onChange(of: model.selectedID) { _, _ in
+            model.cuePageStartedAt = Date()
+        }
         .onAppear {
             model.ensurePresentationSession()
             if pptSync.autoImportNotes && !pptSync.isEnabled {
@@ -1719,6 +1725,21 @@ struct PresentationWorkspaceView: View {
                         }
                     }
                     }
+
+                    Divider()
+                    HStack(spacing: 8) {
+                        Label("현재 페이지", systemImage: "stopwatch")
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(.secondary)
+                        Text(model.cuePageStartedAt, style: .timer)
+                            .font(.system(size: 21, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.purple)
+                            .fixedSize()
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 5)
+                    .help("페이지를 이동할 때마다 경과 시간이 0초부터 다시 시작됩니다.")
                 }
                 .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
                 .layoutPriority(1)
