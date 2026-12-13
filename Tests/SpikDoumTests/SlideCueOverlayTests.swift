@@ -122,3 +122,17 @@ import Testing
     #expect(reopened.restore(sessionPins: pins).isEmpty)
     #expect(SlideCuePinStore(path: nil, defaults: defaults).restore(sessionPins: pins) == pins)
 }
+
+@MainActor
+@Test func slideCueFiveBadgeGroups() {
+    #expect(SlideCueOverlay.badgeRange(current: 0, count: 0).isEmpty)
+    #expect(SlideCueOverlay.badgeRange(current: 2, count: 3) == 0..<3)
+    #expect(SlideCueOverlay.badgeRange(current: 4, count: 12) == 0..<5)
+    #expect(SlideCueOverlay.badgeRange(current: 5, count: 12) == 5..<10)
+    #expect(SlideCueOverlay.badgeRange(current: 9, count: 10) == 5..<10)
+    #expect(SlideCueOverlay.badgeRange(current: 10, count: 12) == 10..<12)
+    for index in 0..<80 {
+        let group = SlideCueOverlay.badgeRange(current: index, count: 80)
+        #expect(group.count == 5 && group.contains(index))
+    }
+}

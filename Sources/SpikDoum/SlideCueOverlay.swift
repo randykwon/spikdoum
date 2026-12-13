@@ -231,6 +231,16 @@ final class SlideCueOverlay: ObservableObject {
         redraw()
     }
 
+    static func badgeRange(current: Int, count: Int) -> Range<Int> {
+        guard count > 0, (0..<count).contains(current) else { return 0..<0 }
+        let start = current / 5 * 5
+        return start..<min(start + 5, count)
+    }
+
+    private var visibleIndices: Range<Int> {
+        Self.badgeRange(current: current, count: items.count)
+    }
+
     static func nextUnchecked(after index: Int, items: [SlideCueItem], checked: Set<String>) -> Int? {
         items.indices.first { $0 > index && !checked.contains(items[$0].id) }
             ?? items.firstIndex { !checked.contains($0.id) }
@@ -238,6 +248,7 @@ final class SlideCueOverlay: ObservableObject {
 
     func check(_ index: Int) {
         guard items.indices.contains(index), let model, model.activePresentation.activeCardIndex == currentPage else { return }
+        let previousRange = visibleIndices
         let id = items[index].id
         if checked.contains(id) {
             checked.remove(id)
@@ -247,7 +258,7 @@ final class SlideCueOverlay: ObservableObject {
             current = Self.nextUnchecked(after: index, items: items, checked: checked) ?? index
         }
         model.updatePresentation(saveImmediately: true) { $0.checkedSlideCues = checked }
-        if placing != nil { redraw(); return }
+        if placing != nil || previousRange != visibleIndices { redraw(); return }
         for (number, badge) in badges {
             guard let view = badge.contentView as? SlideBadgeView else { continue }
             view.done = checked.contains(items[number].id)
@@ -313,8 +324,8 @@ final class SlideCueOverlay: ObservableObject {
         var missing: [Int] = []
         lastControlFrame = control?.frame ?? .zero
         // Reserve manual locations before automatic matches can occupy them.
-        let manual = items.indices.filter { pins[items[$0].id] != nil }
-        let automatic = items.indices.filter { pins[items[$0].id] == nil }
+        let manual = visibleIndices.filter { pins[items[$0].id] != nil }
+        let automatic = visibleIndices.filter { pins[items[$0].id] == nil }
         for index in manual + automatic {
             let item = items[index]
             let point: CGPoint
@@ -339,8 +350,9 @@ final class SlideCueOverlay: ObservableObject {
         let slots = SlidePinLayout.edgeSlots(count: missing.count, frame: safeFrame,
                                              occupied: occupied + [lastControlFrame])
         for (index, rect) in zip(missing.sorted(), slots) { rects[index] = rect }
-        for (index, item) in items.enumerated() {
+        for index in visibleIndices {
             guard let rect = rects[index] else { continue }
+            let item = items[index]
             let badge = panel(size: rect.size)
             badge.setFrame(rect, display: false)
             let done = checked.contains(item.id)
@@ -389,7 +401,7 @@ final class SlideCueOverlay: ObservableObject {
         }
         let point = NSEvent.mouseLocation
         let index = badges.first(where: { $0.value.frame.contains(point) })?.key ??
-            items.indices.first { i in
+            visibleIndices.first { i in
                 guard pins[items[i].id] == nil, let box = matches[i]?.box else { return false }
                 return box.contains(CGPoint(x: (point.x - frame.minX) / frame.width, y: (point.y - frame.minY) / frame.height))
             }
