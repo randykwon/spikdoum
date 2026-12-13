@@ -1564,7 +1564,7 @@ struct PresentationWorkspaceView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
 
                             Button {
-                                directCues.toggle(model)
+                                directCues.toggle(model, positions: readingPositions)
                             } label: {
                                 Label(directCues.visible ? "직접 발표 닫기" : "슬라이드 직접 발표", systemImage: "scope")
                             }

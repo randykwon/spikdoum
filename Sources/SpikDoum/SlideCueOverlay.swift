@@ -11,7 +11,12 @@ final class SlideCueOverlay: ObservableObject {
     @Published private(set) var windows: [ShareableWindowInfo] = []
     @Published private(set) var activeID: CGWindowID?
     @Published private(set) var placing: Int?
-    @Published private(set) var current = 0
+    private var readingPosition: Binding<Int>?
+    @Published private(set) var current = 0 {
+        didSet {
+            if items.indices.contains(current) { readingPosition?.wrappedValue = current }
+        }
+    }
     @Published private(set) var checked = Set<String>()
     @Published private(set) var pins: [String: CGPoint] = [:]
     @Published private(set) var manualScreen = false
@@ -33,14 +38,14 @@ final class SlideCueOverlay: ObservableObject {
     private var generation = UUID()
     private var currentPage = 0
 
-    func toggle(_ model: AppModel) {
+    func toggle(_ model: AppModel, positions: CueReadingPositions) {
         if visible { close(); return }
         self.model = model
         visible = true
         let window = panel(size: NSSize(width: 365, height: 440), resizable: true)
         window.minSize = NSSize(width: 320, height: 250)
         window.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 2)
-        let host = NSHostingView(rootView: SlideCueControls(controller: self, model: model, sync: model.pptSlideSync))
+        let host = NSHostingView(rootView: SlideCueControls(controller: self, positions: positions, model: model, sync: model.pptSlideSync))
         host.sizingOptions = []
         window.contentView = host
         if !window.setFrameUsingName("SlideCueControlsV1") ||
@@ -70,6 +75,7 @@ final class SlideCueOverlay: ObservableObject {
         control = nil
         visible = false
         model = nil
+        readingPosition = nil
         items = []
         matches = [:]
         checked = []
@@ -92,8 +98,9 @@ final class SlideCueOverlay: ObservableObject {
         return window
     }
 
-    func load(page: Int, items: [SlideCueItem]) {
+    func load(page: Int, items: [SlideCueItem], position: Binding<Int>? = nil) {
         guard visible, let session = model?.activePresentation else { return }
+        readingPosition = position
         currentPage = page
         self.items = items
         pins = session.slideCuePins ?? [:]
@@ -224,6 +231,11 @@ final class SlideCueOverlay: ObservableObject {
         redraw()
     }
 
+    static func nextUnchecked(after index: Int, items: [SlideCueItem], checked: Set<String>) -> Int? {
+        items.indices.first { $0 > index && !checked.contains(items[$0].id) }
+            ?? items.firstIndex { !checked.contains($0.id) }
+    }
+
     func check(_ index: Int) {
         guard items.indices.contains(index), let model, model.activePresentation.activeCardIndex == currentPage else { return }
         let id = items[index].id
@@ -232,8 +244,7 @@ final class SlideCueOverlay: ObservableObject {
             current = index
         } else {
             checked.insert(id)
-            current = items.indices.first { $0 > index && !checked.contains(items[$0].id) }
-                ?? items.firstIndex { !checked.contains($0.id) } ?? index
+            current = Self.nextUnchecked(after: index, items: items, checked: checked) ?? index
         }
         model.updatePresentation(saveImmediately: true) { $0.checkedSlideCues = checked }
         if placing != nil { redraw(); return }
@@ -438,7 +449,46 @@ private final class SlidePlacementView: NSView {
 private final class SlideBadgeView: NSView {
     var click: (() -> Void)?
     var label = ""
-    var current = false
+    var current = false {
+        didSet {
+            if current != oldValue { updatePulse() }
+        }
+    }
+
+    private var pulse: CAShapeLayer?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updatePulse()
+    }
+
+    private func updatePulse() {
+        pulse?.removeFromSuperlayer()
+        pulse = nil
+        needsDisplay = true
+        guard current, window != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        wantsLayer = true
+        let ring = CAShapeLayer()
+        ring.frame = bounds
+        ring.path = CGPath(ellipseIn: bounds.insetBy(dx: 3, dy: 3), transform: nil)
+        ring.strokeColor = NSColor.systemYellow.cgColor
+        ring.fillColor = NSColor.systemYellow.withAlphaComponent(0.24).cgColor
+        ring.lineWidth = 4
+        ring.shadowColor = NSColor.systemYellow.cgColor
+        ring.shadowOpacity = 1
+        ring.shadowRadius = 3
+        ring.shadowOffset = .zero
+        let blink = CABasicAnimation(keyPath: "opacity")
+        blink.fromValue = 0.05
+        blink.toValue = 1
+        blink.duration = 0.62
+        blink.autoreverses = true
+        blink.repeatCount = .infinity
+        blink.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        layer?.addSublayer(ring)
+        ring.add(blink, forKey: "currentSentence")
+        pulse = ring
+    }
     var done = false
     var tint = NSColor.systemIndigo
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }

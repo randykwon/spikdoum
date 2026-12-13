@@ -84,3 +84,18 @@ import Testing
         }
     }
 }
+
+@MainActor
+@Test func slideCueAdvanceSkipsCompletedAndWraps() {
+    let items = (1...4).map { SlideCueItem(id: String($0), text: "Line \($0)", hint: nil) }
+    let positions = CueReadingPositions()
+    let session = UUID()
+    let direct = positions.binding(session: session, card: "card-0", filter: .english)
+    let floating = positions.binding(session: session, card: "card-0", filter: .english)
+    #expect(floating.wrappedValue == 0)
+    direct.wrappedValue = SlideCueOverlay.nextUnchecked(after: 0, items: items, checked: ["1"]) ?? 0
+    #expect(floating.wrappedValue == 1)
+    #expect(SlideCueOverlay.nextUnchecked(after: 0, items: items, checked: ["1","2"]) == 2)
+    #expect(SlideCueOverlay.nextUnchecked(after: 3, items: items, checked: ["1","3","4"]) == 1)
+    #expect(SlideCueOverlay.nextUnchecked(after: 3, items: items, checked: ["1","2","3","4"]) == nil)
+}

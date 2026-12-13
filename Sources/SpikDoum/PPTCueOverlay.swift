@@ -44,7 +44,7 @@ final class PPTCueOverlay: ObservableObject {
         if visible { close(); return }
         let window = Self.makePanel()
         let content = OverlayReader(model: model, sync: model.pptSlideSync, positions: positions,
-                                    openDirect: { [weak direct] in direct?.toggle(model) },
+                                    openDirect: { [weak direct] in direct?.toggle(model, positions: positions) },
                                     openReferences: { [weak self] in self?.references.show(model: model) },
                                     moveScreen: { [weak self] in self?.moveToNextScreen() },
                                     close: { [weak self] in self?.close() })
