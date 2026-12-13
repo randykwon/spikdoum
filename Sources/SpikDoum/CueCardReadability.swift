@@ -121,6 +121,7 @@ struct CueCardFormattedContent: Equatable, Sendable {
     var blocks: [CueCardDisplayBlock]
     var slidePreviewNotes: [String]
     var stageNotes: [String]
+    var anticipatedQuestions: [String] = []
     var isBilingual: Bool
     var estimatedReadSeconds: Int
 
@@ -175,6 +176,35 @@ enum CueCardReadabilityFormatter {
         "summary", "closing", "demo", "q&a", "qa", "notes", "speaker notes"
     ]
 
+    // An empty payload starts a section. Inline labels only apply to that line.
+    static func questionPayload(_ line: String) -> String? {
+        let label = #"(?i)^(?:#{2,}\s*)?(?:\[|【)?\s*(?:예상\s*(?:질문|질의응답|Q&A)|anticipated questions?|expected questions?|potential questions?|Q&A)(?:\s*및\s*답변)?(?:\s*\d+)?\s*(?:[\]】]\s*[:：]?|[:：]|$)\s*"#
+        let plain = line.replacingOccurrences(of: "**", with: "")
+        guard let prefix = plain.range(of: label, options: .regularExpression) else { return nil }
+        return String(plain[prefix.upperBound...])
+    }
+
+    private struct QuestionSection {
+        var lines: [String] = []
+        var active = false
+
+        mutating func consume(_ line: String) -> Bool {
+            if let payload = questionPayload(line) {
+                active = payload.isEmpty
+                if !active { lines.append(payload) }
+                return true
+            }
+            guard active else { return false }
+            let heading = parseSectionHeader(line) ?? line
+            if sectionKeywords.contains(heading.lowercased()) || line.hasPrefix("슬라이드 화면:") {
+                active = false
+                return false
+            }
+            lines.append(line)
+            return true
+        }
+    }
+
     static func format(_ card: PresentationCueCard) -> CueCardFormattedContent {
         var metadata: [CueCardMetaItem] = []
         var blocks: [CueCardDisplayBlock] = []
@@ -182,6 +212,7 @@ enum CueCardReadabilityFormatter {
         var hasEnglish = false
         var activeSectionLang: CueCardScriptLanguage = .neutral
 
+        var questions = QuestionSection()
         for (rawIdx, rawLine) in card.lines.enumerated() {
             let stripped = stripLeadingBullet(rawLine)
             guard !stripped.isEmpty else { continue }
@@ -191,6 +222,8 @@ enum CueCardReadabilityFormatter {
                 metadata.append(meta)
                 continue
             }
+
+            if questions.consume(stripped) { continue }
 
             // 2. Section subheader line (e.g. `[English Script]`, `[한국어 대본]`, `핵심 포인트:`)
             if let headerTitle = parseSectionHeader(stripped) {
@@ -226,9 +259,11 @@ enum CueCardReadabilityFormatter {
 
         var slidePreviewNotes: [String] = []
         var stageNotes: [String] = []
+        questions.active = false
         for rawNote in card.nativeNotes {
             let trimmed = rawNote.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
+            if questions.consume(stripLeadingBullet(trimmed)) { continue }
             if trimmed.hasPrefix("슬라이드 화면:") {
                 let payload = trimmed.dropFirst("슬라이드 화면:".count).trimmingCharacters(in: .whitespacesAndNewlines)
                 if !payload.isEmpty { slidePreviewNotes.append(payload) }
@@ -244,6 +279,7 @@ enum CueCardReadabilityFormatter {
             blocks: blocks,
             slidePreviewNotes: slidePreviewNotes,
             stageNotes: stageNotes,
+            anticipatedQuestions: questions.lines,
             isBilingual: hasKorean && hasEnglish,
             estimatedReadSeconds: estimatedSeconds
         )

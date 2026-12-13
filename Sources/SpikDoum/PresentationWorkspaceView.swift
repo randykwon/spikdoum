@@ -1726,6 +1726,13 @@ struct PresentationWorkspaceView: View {
                     }
                     }
 
+                    if !formatted.anticipatedQuestions.isEmpty && quickEditingCardIndex != card.index {
+                        Divider()
+                        AnticipatedQuestionsView(lines: formatted.anticipatedQuestions)
+                            .id(card.id)
+                            .padding(.horizontal, spacing.cardPadding)
+                            .padding(.vertical, 6)
+                    }
                     Divider()
                     HStack(spacing: 8) {
                         Label("현재 페이지", systemImage: "stopwatch")
@@ -3431,5 +3438,32 @@ struct PresentationWorkspaceView: View {
         let s = total % 60
         if h > 0 { return String(format: "%d:%02d:%02d", h, m, s) }
         return String(format: "%02d:%02d", m, s)
+    }
+}
+
+private struct AnticipatedQuestionsView: View {
+    let lines: [String]
+    @State private var expanded = false
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(lines.indices, id: \.self) { index in
+                        Text(lines[index])
+                            .font(.system(size: 17, weight: .medium))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .padding(10)
+            }
+            .frame(maxHeight: 160)
+            .background(Color.indigo.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
+        } label: {
+            Label("예상 질문", systemImage: "questionmark.bubble")
+                .font(.headline)
+                .foregroundStyle(.indigo)
+        }
     }
 }
