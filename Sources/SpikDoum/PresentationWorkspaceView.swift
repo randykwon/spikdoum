@@ -21,7 +21,8 @@ struct PresentationWorkspaceView: View {
     @State private var holdCaptionList = false
     @State private var liveCaptionDragStart: Double? = nil
     @State private var focusedCueBlockID: String? = nil
-    @State private var readingPositions: [String: Int] = [:]
+    @StateObject private var readingPositions = CueReadingPositions()
+    @StateObject private var cueOverlay = PPTCueOverlay()
     @State private var showingCardReadabilityPopover = false
     @State private var showOnlyUnmentionedCues = false
     @State private var quickEditingCardIndex: Int? = nil
@@ -180,6 +181,7 @@ struct PresentationWorkspaceView: View {
             }
         }
         .onDisappear {
+            cueOverlay.close()
             model.slidePreviewCapturer.stopLivePreview()
         }
         .onChange(of: pptSync.currentSlideNumber) { _, _ in
@@ -530,6 +532,18 @@ struct PresentationWorkspaceView: View {
                 .buttonStyle(.bordered)
                 .tint(model.hideFromScreenShare ? .purple : .secondary)
                 .help(model.hideFromScreenShare ? "화면 공유 숨김 ON (Zoom·Meet 공유에서 숨겨짐 · 클릭해 해제)" : "화면 공유 숨기기 켜기")
+
+                Button {
+                    cueOverlay.toggle(model: model, positions: readingPositions)
+                } label: {
+                    Label(cueOverlay.visible ? "큐카드 닫기" : "PPT 위 큐카드", systemImage: "pip")
+                        .font(.caption.weight(.semibold))
+                }
+                .keyboardShortcut("p", modifiers: [.command, .shift])
+                .controlSize(.small)
+                .buttonStyle(.borderedProminent)
+                .tint(cueOverlay.visible ? .secondary : .indigo)
+                .help("슬라이드 위에 대본 표시 (⇧⌘P) · 전체 화면 공유 시 청중에게 보일 수 있으므로 PPT 창만 공유하세요.")
 
                 // Floating HUD Button
                 Button {
@@ -1583,10 +1597,7 @@ struct PresentationWorkspaceView: View {
                                 ? ((model.sourceLanguageSpec?.code ?? model.lastFixedLanguage).hasPrefix("ko") ? .korean : .english)
                                 : effectiveFilter
                             let key = "\(model.selectedID?.uuidString ?? "")-\(card.id)-\(spokenFilter.rawValue)"
-                            let progress = Binding<Int>(
-                                get: { readingPositions[key] ?? 0 },
-                                set: { readingPositions[key] = $0 }
-                            )
+                            let progress = readingPositions.binding(session: model.selectedID, card: card.id, filter: spokenFilter)
                             let nextTitle: String? = cards.indices.contains(activeIndex + 1) ? cards[activeIndex + 1].title : nil
                             FocusedCueReader(content: formatted, filter: spokenFilter, coverage: coverage,
                                              fontSize: CGFloat(session.cueCardFontSize),
