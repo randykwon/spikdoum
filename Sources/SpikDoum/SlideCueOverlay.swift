@@ -12,9 +12,11 @@ final class SlideCueOverlay: ObservableObject {
     @Published private(set) var activeID: CGWindowID?
     @Published private(set) var placing: Int?
     private var readingPosition: Binding<Int>?
+    var sharedPosition: Int? { readingPosition?.wrappedValue }
+    private var reviewing = false
     @Published private(set) var current = 0 {
         didSet {
-            if items.indices.contains(current) { readingPosition?.wrappedValue = current }
+            if items.indices.contains(current), sharedPosition != current { readingPosition?.wrappedValue = current }
         }
     }
     @Published private(set) var checked = Set<String>()
@@ -100,14 +102,17 @@ final class SlideCueOverlay: ObservableObject {
         return window
     }
 
-    func load(page: Int, items: [SlideCueItem], position: Binding<Int>? = nil) {
+    func load(page: Int, items: [SlideCueItem], position: Binding<Int>? = nil, saved: Int? = nil) {
         guard visible, let session = model?.activePresentation else { return }
         readingPosition = position
         currentPage = page
         self.items = items
         pins = SlideCuePinStore(path: session.linkedDeckPath).restore(sessionPins: session.slideCuePins)
         checked = session.checkedSlideCues ?? []
-        current = items.firstIndex { !checked.contains($0.id) } ?? 0
+        let initial = Self.startIndex(saved: saved, items: items, checked: checked)
+        reviewing = items.indices.contains(initial) && checked.contains(items[initial].id) &&
+            items.contains { !checked.contains($0.id) }
+        current = initial
         if manualScreen { redraw() } else { reload() }
     }
 
@@ -227,8 +232,20 @@ final class SlideCueOverlay: ObservableObject {
         }
     }
 
+    static func startIndex(saved: Int?, items: [SlideCueItem], checked: Set<String>) -> Int {
+        if let saved, items.indices.contains(saved) { return saved }
+        return items.firstIndex { !checked.contains($0.id) } ?? 0
+    }
+
+    func followReadingPosition() {
+        guard visible, let index = sharedPosition, index != current, items.indices.contains(index),
+              model?.activePresentation.activeCardIndex == currentPage else { return }
+        select(index)
+    }
+
     func select(_ index: Int) {
         guard items.indices.contains(index) else { return }
+        reviewing = checked.contains(items[index].id)
         current = index
         redraw()
     }
@@ -251,6 +268,8 @@ final class SlideCueOverlay: ObservableObject {
     func check(_ index: Int) {
         guard items.indices.contains(index), let model, model.activePresentation.activeCardIndex == currentPage else { return }
         let previousRange = visibleIndices
+        let previousReview = reviewing ? current : nil
+        reviewing = false
         let id = items[index].id
         if checked.contains(id) {
             checked.remove(id)
@@ -267,12 +286,14 @@ final class SlideCueOverlay: ObservableObject {
             view.current = number == current && !view.done
             view.needsDisplay = true
         }
+        if let previousReview, previousReview != index { updateOpacity(previousReview, hovering: false) }
         updateOpacity(index, hovering: false)
         restingPointer = NSEvent.mouseLocation
         dismissTip()
     }
 
     func resetChecks() {
+        reviewing = false
         checked.subtract(items.map(\.id))
         current = 0
         model?.updatePresentation(saveImmediately: true) { $0.checkedSlideCues = checked }
@@ -299,7 +320,10 @@ final class SlideCueOverlay: ObservableObject {
         pins[items[index].id] = point
         SlideCuePinStore(path: model?.activePresentation.linkedDeckPath).save(pins)
         model?.updatePresentation(saveImmediately: true) { $0.slideCuePins = pins }
-        if selectAfterMove { current = index }
+        if selectAfterMove {
+            reviewing = checked.contains(items[index].id)
+            current = index
+        }
         redraw()
     }
 
@@ -374,11 +398,11 @@ final class SlideCueOverlay: ObservableObject {
             view.cancelMove = { [weak self] in self?.redraw() }
             view.label = "\(index + 1)"
             view.done = done
-            view.current = index == current && !done
+            view.current = index == current && (!done || reviewing)
             view.tint = NSColor(srgbRed: 0.02 + 0.42 * progress, green: 0.51 - 0.36 * progress,
                                 blue: 0.56 + 0.21 * progress, alpha: 1)
             badge.contentView = view
-            badge.alphaValue = done ? completedAlpha : 1
+            badge.alphaValue = done && !view.current ? completedAlpha : 1
             badges[index] = badge
             badge.orderFrontRegardless()
         }
@@ -394,16 +418,16 @@ final class SlideCueOverlay: ObservableObject {
 
     private func updateOpacity(_ index: Int, hovering: Bool) {
         guard let badge = badges[index], items.indices.contains(index) else { return }
-        let fade = checked.contains(items[index].id) && !hovering
+        let fade = checked.contains(items[index].id) && !hovering && !(reviewing && current == index)
         NSAnimationContext.runAnimationGroup { context in
             context.duration = fade ? 0.35 : 0.12
             badge.animator().alphaValue = fade ? completedAlpha : 1
         }
     }
 
-    static func tipIndex(current: Int, preview: Int?, items: [SlideCueItem], checked: Set<String>) -> Int? {
+    static func tipIndex(current: Int, preview: Int?, items: [SlideCueItem], checked: Set<String>, reviewing: Bool = false) -> Int? {
         if let preview, items.indices.contains(preview) { return preview }
-        guard items.indices.contains(current), !checked.contains(items[current].id) else { return nil }
+        guard items.indices.contains(current), reviewing || !checked.contains(items[current].id) else { return nil }
         return current
     }
 
@@ -429,7 +453,7 @@ final class SlideCueOverlay: ObservableObject {
             self.restingPointer = nil
         }
         let preview = restingPointer == nil ? hit : nil
-        let index = Self.tipIndex(current: current, preview: preview, items: items, checked: checked)
+        let index = Self.tipIndex(current: current, preview: preview, items: items, checked: checked, reviewing: reviewing)
         if displayedTip == index { return }
         if let previous = displayedTip { updateOpacity(previous, hovering: false) }
         dismissTip()

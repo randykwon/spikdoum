@@ -2,7 +2,7 @@ import SwiftUI
 
 struct SlideCueControls: View {
     @ObservedObject var controller: SlideCueOverlay
-    let positions: CueReadingPositions
+    @ObservedObject var positions: CueReadingPositions
     @ObservedObject var model: AppModel
     @ObservedObject var sync: PPTSlideSyncMonitor
     @AppStorage("presentationCueCardLanguageFilterV1") private var language = CueCardLanguageFilter.all.rawValue
@@ -126,7 +126,11 @@ struct SlideCueControls: View {
             else if filter == .all { filter = newPage.preferred.hasPrefix("ko") ? .korean : .english }
             let position = positions.binding(session: model.selectedID, card: card.id, filter: filter)
             controller.load(page: card.index, items: SlideCueItem.items(card: card, content: content, filter: filter),
-                            position: position)
+                            position: position,
+                            saved: positions.savedPosition(session: model.selectedID, card: card.id, filter: filter))
+        }
+        .onChange(of: controller.sharedPosition) { _, _ in
+            controller.followReadingPosition()
         }
     }
 

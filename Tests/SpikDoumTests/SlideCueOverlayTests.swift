@@ -152,3 +152,26 @@ import Testing
     let corner = SlidePinLayout.normalizedCenter(CGPoint(x: 300, y: -50), in: frame)
     #expect(frame.contains(SlidePinLayout.pin(corner, frame: frame, occupied: [])))
 }
+
+@MainActor
+@Test func slideCueBackwardReviewKeepsChecks() {
+    let items = (1...12).map { SlideCueItem(id: String($0), text: "Line \($0)", hint: nil) }
+    let done: Set<String> = ["1", "2", "3", "4", "5"]
+    let store = CueReadingPositions()
+    let session = UUID()
+    let floating = store.binding(session: session, card: "card-1", filter: .english)
+    func restored() -> Int {
+        SlideCueOverlay.startIndex(saved: store.savedPosition(session: session, card: "card-1", filter: .english),
+                                   items: items, checked: done)
+    }
+    #expect(restored() == 5)
+    floating.wrappedValue = 4
+    #expect(restored() == 4)
+    #expect(SlideCueOverlay.badgeRange(current: restored(), count: items.count) == 0..<5)
+    #expect(SlideCueOverlay.tipIndex(current: restored(), preview: nil, items: items, checked: done, reviewing: true) == 4)
+    floating.wrappedValue = 0
+    #expect(restored() == 0)
+    floating.wrappedValue = 11
+    #expect(SlideCueOverlay.badgeRange(current: restored(), count: items.count) == 10..<12)
+    #expect(SlideCueOverlay.startIndex(saved: 15, items: items, checked: done) == 5)
+}

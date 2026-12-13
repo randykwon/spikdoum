@@ -5,6 +5,10 @@ import SwiftUI
 final class CueReadingPositions: ObservableObject {
     @Published private var positions: [String: Int] = [:]
 
+    func savedPosition(session: UUID?, card: String, filter: CueCardLanguageFilter) -> Int? {
+        positions["\(session?.uuidString ?? "")-\(card)-\(filter.rawValue)"]
+    }
+
     func binding(session: UUID?, card: String, filter: CueCardLanguageFilter) -> Binding<Int> {
         let key = "\(session?.uuidString ?? "")-\(card)-\(filter.rawValue)"
         return Binding(get: { self.positions[key] ?? 0 }, set: { value in
