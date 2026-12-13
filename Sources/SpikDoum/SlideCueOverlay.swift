@@ -26,7 +26,9 @@ final class SlideCueOverlay: ObservableObject {
     private var tip: NSPanel?
     private var highlight: NSPanel?
     private var placement: NSPanel?
-    private var hovered: Int?
+    private var displayedTip: Int?
+    private var dragging: Int?
+    private var restingPointer: CGPoint?
     private let completedAlpha: CGFloat = 0.22
     private var lastControlFrame: CGRect = .zero
     private var frame = CGRect.zero
@@ -217,7 +219,7 @@ final class SlideCueOverlay: ObservableObject {
                 guard !Task.isCancelled, let self, self.generation == token else { return }
                 matches = result
                 status = "자동 연결 \(result.count)/\(scripts.count) · 위치를 직접 조정할 수 있습니다."
-                if placing == nil { redraw() }
+                if placing == nil && dragging == nil { redraw() }
             } catch {
                 guard !Task.isCancelled, self?.generation == token else { return }
                 self?.status = "문구 인식 실패 · 위치 버튼으로 직접 지정하세요."
@@ -265,14 +267,9 @@ final class SlideCueOverlay: ObservableObject {
             view.current = number == current && !view.done
             view.needsDisplay = true
         }
-        let done = checked.contains(id)
-        if done {
-            // Suppress the tip until the pointer leaves the just-checked badge.
-            if let previous = hovered, previous != index { updateOpacity(previous, hovering: false) }
-            hovered = index
-            dismissTip()
-        }
-        updateOpacity(index, hovering: !done)
+        updateOpacity(index, hovering: false)
+        restingPointer = NSEvent.mouseLocation
+        dismissTip()
     }
 
     func resetChecks() {
@@ -297,12 +294,12 @@ final class SlideCueOverlay: ObservableObject {
         window.orderFrontRegardless()
     }
 
-    func setPin(_ index: Int, point: CGPoint?) {
+    func setPin(_ index: Int, point: CGPoint?, selectAfterMove: Bool = true) {
         guard items.indices.contains(index), model?.activePresentation.activeCardIndex == currentPage else { return }
         pins[items[index].id] = point
         SlideCuePinStore(path: model?.activePresentation.linkedDeckPath).save(pins)
         model?.updatePresentation(saveImmediately: true) { $0.slideCuePins = pins }
-        current = index
+        if selectAfterMove { current = index }
         redraw()
     }
 
@@ -310,7 +307,8 @@ final class SlideCueOverlay: ObservableObject {
         for window in badges.values { window.close() }
         badges.removeAll()
         dismissTip()
-        hovered = nil
+        dragging = nil
+        restingPointer = NSEvent.mouseLocation
         placement?.close()
         placement = nil
         placing = nil
@@ -359,6 +357,21 @@ final class SlideCueOverlay: ObservableObject {
             let progress = CGFloat(index) / CGFloat(max(1, items.count - 1))
             let view = SlideBadgeView(frame: CGRect(origin: .zero, size: rect.size))
             view.click = { [weak self] in self?.check(index) }
+            view.beginMove = { [weak self] in
+                self?.dragging = index
+                self?.dismissTip()
+            }
+            view.move = { [weak self, weak badge] center, finished in
+                guard let self, let badge, self.dragging == index, self.badges[index] === badge else { return }
+                let point = SlidePinLayout.normalizedCenter(center, in: self.frame)
+                let rect = SlidePinLayout.pin(point, frame: self.frame, occupied: [])
+                badge.setFrameOrigin(rect.origin)
+                if finished {
+                    self.dragging = nil
+                    self.setPin(index, point: point, selectAfterMove: false)
+                }
+            }
+            view.cancelMove = { [weak self] in self?.redraw() }
             view.label = "\(index + 1)"
             view.done = done
             view.current = index == current && !done
@@ -372,6 +385,7 @@ final class SlideCueOverlay: ObservableObject {
     }
 
     private func dismissTip() {
+        displayedTip = nil
         highlight?.close()
         highlight = nil
         tip?.close()
@@ -387,6 +401,12 @@ final class SlideCueOverlay: ObservableObject {
         }
     }
 
+    static func tipIndex(current: Int, preview: Int?, items: [SlideCueItem], checked: Set<String>) -> Int? {
+        if let preview, items.indices.contains(preview) { return preview }
+        guard items.indices.contains(current), !checked.contains(items[current].id) else { return nil }
+        return current
+    }
+
     private func trackPointer() {
         guard !frame.isEmpty else { return }
         let app = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
@@ -395,21 +415,26 @@ final class SlideCueOverlay: ObservableObject {
             hidden = shouldHide
             redraw()
         }
-        guard !hidden, placing == nil else { return }
+        guard !hidden, placing == nil, dragging == nil else { return }
         if let control, lastControlFrame != control.frame, !control.inLiveResize {
             redraw()
         }
         let point = NSEvent.mouseLocation
-        let index = badges.first(where: { $0.value.frame.contains(point) })?.key ??
+        let hit = badges.first(where: { $0.value.frame.contains(point) })?.key ??
             visibleIndices.first { i in
                 guard pins[items[i].id] == nil, let box = matches[i]?.box else { return false }
                 return box.contains(CGPoint(x: (point.x - frame.minX) / frame.width, y: (point.y - frame.minY) / frame.height))
             }
-        if hovered == index { return }
-        if let previous = hovered { updateOpacity(previous, hovering: false) }
-        hovered = index
+        if let restingPointer, hypot(point.x - restingPointer.x, point.y - restingPointer.y) > 4 {
+            self.restingPointer = nil
+        }
+        let preview = restingPointer == nil ? hit : nil
+        let index = Self.tipIndex(current: current, preview: preview, items: items, checked: checked)
+        if displayedTip == index { return }
+        if let previous = displayedTip { updateOpacity(previous, hovering: false) }
         dismissTip()
         guard let index, let badge = badges[index], items.indices.contains(index) else { return }
+        displayedTip = index
         updateOpacity(index, hovering: true)
         let item = items[index]
         if pins[item.id] == nil, let box = matches[index]?.box {
@@ -429,7 +454,7 @@ final class SlideCueOverlay: ObservableObject {
         }
         let width = min(430, frame.width - 16)
         let content = VStack(alignment: .leading, spacing: 6) {
-            Text("\(index + 1) · 번호 클릭으로 완료 / 취소").font(.caption.bold()).foregroundStyle(.mint)
+            Text("\(index + 1) · 클릭으로 체크 · ⇧ 드래그로 이동").font(.caption.bold()).foregroundStyle(.mint)
             Text(item.text).font(.system(size: 19, weight: .semibold))
             if let hint = item.hint { Text(hint).font(.system(size: 15)).foregroundStyle(.white.opacity(0.8)) }
         }
@@ -466,6 +491,11 @@ private final class SlidePlacementView: NSView {
 
 private final class SlideBadgeView: NSView {
     var click: (() -> Void)?
+    var beginMove: (() -> Void)?
+    var move: ((CGPoint, Bool) -> Void)?
+    var cancelMove: (() -> Void)?
+    private var dragOffset: CGPoint?
+    private var moved = false
     var label = ""
     var current = false {
         didSet {
@@ -511,7 +541,28 @@ private final class SlideBadgeView: NSView {
     var tint = NSColor.systemIndigo
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
-    override func mouseDown(with event: NSEvent) { click?() }
+    override func mouseDown(with event: NSEvent) {
+        guard event.modifierFlags.contains(.shift), let window else { click?(); return }
+        let point = window.convertPoint(toScreen: event.locationInWindow)
+        dragOffset = CGPoint(x: window.frame.midX - point.x, y: window.frame.midY - point.y)
+        moved = false
+        beginMove?()
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let offset = dragOffset, let window else { return }
+        let point = window.convertPoint(toScreen: event.locationInWindow)
+        moved = true
+        move?(CGPoint(x: point.x + offset.x, y: point.y + offset.y), false)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard let offset = dragOffset, let window else { return }
+        dragOffset = nil
+        guard moved else { cancelMove?(); return }
+        let point = window.convertPoint(toScreen: event.locationInWindow)
+        move?(CGPoint(x: point.x + offset.x, y: point.y + offset.y), true)
+    }
     override func draw(_ dirtyRect: NSRect) {
         let path = NSBezierPath(ovalIn: bounds.insetBy(dx: 1.5, dy: 1.5))
         tint.setFill()

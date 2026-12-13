@@ -72,7 +72,7 @@ struct SlideCueControls: View {
                     Button("취소") { controller.redraw() }
                 }
             } else {
-                Text("문구나 번호에 마우스를 올려 대본 보기 · 번호 클릭으로 체크")
+                Text("대본 자동 표시 · 클릭으로 체크 · ⇧ 드래그로 번호 이동")
                     .font(.caption).foregroundStyle(.mint)
             }
             HStack {

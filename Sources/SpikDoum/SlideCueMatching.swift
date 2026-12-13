@@ -111,6 +111,12 @@ enum SlidePinLayout {
         return top + bottom.sorted { $0.minY == $1.minY ? $0.minX < $1.minX : $0.minY > $1.minY }
     }
 
+    static func normalizedCenter(_ center: CGPoint, in frame: CGRect) -> CGPoint {
+        guard frame.width >= 28, frame.height >= 28 else { return CGPoint(x: 0.5, y: 0.5) }
+        return CGPoint(x: min(max(center.x - frame.minX, 14), frame.width - 14) / frame.width,
+                       y: min(max(center.y - frame.minY, 14), frame.height - 14) / frame.height)
+    }
+
     static func pin(_ point: CGPoint, frame: CGRect, occupied: [CGRect]) -> CGRect {
         let side: CGFloat = 28
         let x = min(max(frame.minX, frame.minX + point.x * frame.width - side/2), frame.maxX - side)

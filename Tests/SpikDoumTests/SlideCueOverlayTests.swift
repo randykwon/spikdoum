@@ -136,3 +136,19 @@ import Testing
         #expect(group.count == 5 && group.contains(index))
     }
 }
+
+@MainActor
+@Test func slideCueAutoTipAndDrag() {
+    let items = (1...3).map { SlideCueItem(id: String($0), text: "Line \($0)", hint: nil) }
+    #expect(SlideCueOverlay.tipIndex(current: 0, preview: nil, items: items, checked: []) == 0)
+    #expect(SlideCueOverlay.tipIndex(current: 1, preview: 0, items: items, checked: ["1"]) == 0)
+    #expect(SlideCueOverlay.tipIndex(current: 1, preview: nil, items: items, checked: ["1"]) == 1)
+    #expect(SlideCueOverlay.tipIndex(current: 2, preview: nil, items: items, checked: ["1","2","3"]) == nil)
+    let frame = CGRect(x: -1200, y: 120, width: 1200, height: 800)
+    let point = SlidePinLayout.normalizedCenter(CGPoint(x: -300, y: 320), in: frame)
+    #expect(point == CGPoint(x: 0.75, y: 0.25))
+    let restored = SlidePinLayout.pin(point, frame: CGRect(x: 0, y: 0, width: 800, height: 600), occupied: [])
+    #expect(restored.midX == 600 && restored.midY == 150)
+    let corner = SlidePinLayout.normalizedCenter(CGPoint(x: 300, y: -50), in: frame)
+    #expect(frame.contains(SlidePinLayout.pin(corner, frame: frame, occupied: [])))
+}
