@@ -82,20 +82,24 @@ enum SlidePinLayout {
     static func edgeSlots(count: Int, frame: CGRect, occupied: [CGRect]) -> [CGRect] {
         guard count > 0, frame.width >= 44, frame.height >= 44 else { return [] }
         let columns = Int((frame.width - 10) / 34)
-        let rows = Int((frame.height - 10) / 34)
+        let inset = min(80, frame.height * 0.07, max(0, (frame.height - 44) / 2))
+        let rows = Int((frame.height - 10 - 2 * inset) / 34)
         let x0 = frame.midX - CGFloat(columns - 1) * 17 - 14
         func slots(top: Bool, limit: Int) -> [CGRect] {
             var result: [CGRect] = []
             for row in 0..<(top ? (rows + 1) / 2 : rows / 2) {
                 guard result.count < limit else { break }
-                let y = top ? frame.maxY - 36 - CGFloat(row * 34) : frame.minY + 8 + CGFloat(row * 34)
+                let y = top ? frame.maxY - inset - 36 - CGFloat(row * 34) : frame.minY + inset + 8 + CGFloat(row * 34)
                 let available = (0..<columns).compactMap { column -> CGRect? in
                     let rect = CGRect(x: x0 + CGFloat(column * 34), y: y, width: 28, height: 28)
                     return occupied.contains { $0.intersects(rect.insetBy(dx: -2, dy: -2)) } ? nil : rect
                 }
                 let n = min(available.count, limit - result.count)
-                let start = (available.count - n) / 2
-                result += available[start..<(start + n)]
+                let nearest = available.sorted {
+                    let a = abs($0.midX - frame.midX), b = abs($1.midX - frame.midX)
+                    return a == b ? $0.midX < $1.midX : a < b
+                }
+                result += nearest.prefix(n).sorted { $0.minX < $1.minX }
             }
             return result
         }
@@ -130,5 +134,30 @@ actor SlideCueRecognizer {
         let regions = try SlideTextRegion.recognize(image)
         try Task.checkCancellation()
         return SlideTextRegion.match(scripts, regions: regions)
+    }
+}
+
+// Reuse manual positions when the same file is opened in another presentation.
+// Keep only normalized positions and opaque cue IDs, never slide text or images.
+struct SlideCuePinStore {
+    let defaults: UserDefaults
+    private let key: String?
+
+    init(path: String?, defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        key = path.flatMap { $0.isEmpty ? nil : "slideCuePins.v1." + PresentationSession.notesFingerprint($0) }
+    }
+
+    func restore(sessionPins: [String: CGPoint]?) -> [String: CGPoint] {
+        guard let key, let data = defaults.data(forKey: key),
+              let stored = try? JSONDecoder().decode([String: CGPoint].self, from: data) else {
+            return sessionPins ?? [:]
+        }
+        return stored
+    }
+
+    func save(_ pins: [String: CGPoint]) {
+        guard let key, let data = try? JSONEncoder().encode(pins) else { return }
+        defaults.set(data, forKey: key)
     }
 }

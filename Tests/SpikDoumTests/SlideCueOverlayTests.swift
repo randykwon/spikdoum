@@ -99,3 +99,26 @@ import Testing
     #expect(SlideCueOverlay.nextUnchecked(after: 3, items: items, checked: ["1","3","4"]) == 1)
     #expect(SlideCueOverlay.nextUnchecked(after: 3, items: items, checked: ["1","2","3","4"]) == nil)
 }
+
+@Test func slideCueCenteredRowsAndRememberedLocations() throws {
+    let frame = CGRect(x: 0, y: 0, width: 1280, height: 720)
+    let blocker = CGRect(x: 950, y: 300, width: 330, height: 420)
+    let slots = SlidePinLayout.edgeSlots(count: 6, frame: frame, occupied: [blocker])
+    try #require(slots.count == 6)
+    #expect(slots[0].maxY < 680 && slots[5].minY > 40)
+    #expect(abs(slots[1].midX - frame.midX) <= 17)
+    #expect(abs(slots[4].midX - frame.midX) <= 17)
+
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let path = "/tmp/example.pptx"
+    let pins = ["cue": CGPoint(x: 0.6, y: 0.3)]
+    SlideCuePinStore(path: path, defaults: defaults).save(pins)
+    let reopened = SlideCuePinStore(path: path, defaults: defaults)
+    #expect(reopened.restore(sessionPins: nil) == pins)
+    #expect(SlideCuePinStore(path: "/tmp/other.pptx", defaults: defaults).restore(sessionPins: nil).isEmpty)
+    reopened.save([:])
+    #expect(reopened.restore(sessionPins: pins).isEmpty)
+    #expect(SlideCuePinStore(path: nil, defaults: defaults).restore(sessionPins: pins) == pins)
+}

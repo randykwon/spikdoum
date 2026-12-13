@@ -13,6 +13,7 @@ struct SlideCueControls: View {
         let card: PresentationCueCard?
         let language: String
         let preferred: String
+        let deckPath: String?
     }
 
     var body: some View {
@@ -20,7 +21,7 @@ struct SlideCueControls: View {
         let cards = model.presentationRenderCache.cards(for: session.notesMarkdown)
         let index = min(max(0, session.activeCardIndex), max(0, cards.count - 1))
         let page = Page(card: cards.indices.contains(index) ? cards[index] : nil,
-                        language: language, preferred: model.sourceLanguageSpec?.code ?? model.lastFixedLanguage)
+                        language: language, preferred: model.sourceLanguageSpec?.code ?? model.lastFixedLanguage, deckPath: session.linkedDeckPath)
         let count = controller.items.filter { controller.checked.contains($0.id) }.count
         VStack(alignment: .leading, spacing: 9) {
             HStack {

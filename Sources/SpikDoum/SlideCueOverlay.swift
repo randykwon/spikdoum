@@ -103,7 +103,7 @@ final class SlideCueOverlay: ObservableObject {
         readingPosition = position
         currentPage = page
         self.items = items
-        pins = session.slideCuePins ?? [:]
+        pins = SlideCuePinStore(path: session.linkedDeckPath).restore(sessionPins: session.slideCuePins)
         checked = session.checkedSlideCues ?? []
         current = items.firstIndex { !checked.contains($0.id) } ?? 0
         if manualScreen { redraw() } else { reload() }
@@ -289,6 +289,7 @@ final class SlideCueOverlay: ObservableObject {
     func setPin(_ index: Int, point: CGPoint?) {
         guard items.indices.contains(index), model?.activePresentation.activeCardIndex == currentPage else { return }
         pins[items[index].id] = point
+        SlideCuePinStore(path: model?.activePresentation.linkedDeckPath).save(pins)
         model?.updatePresentation(saveImmediately: true) { $0.slideCuePins = pins }
         current = index
         redraw()
@@ -311,7 +312,11 @@ final class SlideCueOverlay: ObservableObject {
         var rects: [Int: CGRect] = [:]
         var missing: [Int] = []
         lastControlFrame = control?.frame ?? .zero
-        for (index, item) in items.enumerated() {
+        // Reserve manual locations before automatic matches can occupy them.
+        let manual = items.indices.filter { pins[items[$0].id] != nil }
+        let automatic = items.indices.filter { pins[items[$0].id] == nil }
+        for index in manual + automatic {
+            let item = items[index]
             let point: CGPoint
             if let pin = pins[item.id] {
                 point = pin
@@ -333,7 +338,7 @@ final class SlideCueOverlay: ObservableObject {
         let safeFrame = screen.map { frame.intersection($0.visibleFrame) } ?? frame
         let slots = SlidePinLayout.edgeSlots(count: missing.count, frame: safeFrame,
                                              occupied: occupied + [lastControlFrame])
-        for (index, rect) in zip(missing, slots) { rects[index] = rect }
+        for (index, rect) in zip(missing.sorted(), slots) { rects[index] = rect }
         for (index, item) in items.enumerated() {
             guard let rect = rects[index] else { continue }
             let badge = panel(size: rect.size)
@@ -420,7 +425,8 @@ final class SlideCueOverlay: ObservableObject {
         .padding(14)
         .frame(width: width, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
-        .background(Color.black.opacity(0.9), in: RoundedRectangle(cornerRadius: 12))
+        .shadow(color: .black.opacity(0.9), radius: 2, y: 1)
+        .background(Color.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 12))
         let host = NSHostingView(rootView: content)
         let size = host.fittingSize
         let window = panel(size: size)
