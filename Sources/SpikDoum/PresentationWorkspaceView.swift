@@ -155,7 +155,11 @@ struct PresentationWorkspaceView: View {
         .overlay(alignment: .trailing) {
             if referenceTab != nil {
                 CueReferencePanel(cache: model.presentationRenderCache, markdown: session.notesMarkdown,
-                                  current: activeIndex, selection: $referenceTab)
+                                  current: activeIndex, selection: $referenceTab,
+                                  detach: { kind, term in
+                                      referenceTab = nil
+                                      cueOverlay.references.show(model: model, kind: kind, query: term)
+                                  })
                     .frame(maxWidth: 395, maxHeight: .infinity)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
                     .shadow(color: .black.opacity(0.16), radius: 10, x: -4)
@@ -168,6 +172,7 @@ struct PresentationWorkspaceView: View {
         .onChange(of: model.selectedID) { _, _ in
             model.cuePageStartedAt = Date()
             referenceTab = nil
+            cueOverlay.references.close()
         }
         .onAppear {
             model.ensurePresentationSession()
@@ -182,6 +187,7 @@ struct PresentationWorkspaceView: View {
         }
         .onDisappear {
             cueOverlay.close()
+            cueOverlay.references.close()
             model.slidePreviewCapturer.stopLivePreview()
         }
         .onChange(of: pptSync.currentSlideNumber) { _, _ in

@@ -17,11 +17,18 @@ final class CueReadingPositions: ObservableObject {
 final class PPTCueOverlay: ObservableObject {
     @Published private(set) var visible = false
     private var panel: NSPanel?
+    let references = FloatingCueReferences()
 
     static func makePanel() -> NSPanel {
         let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 720, height: 480),
                              styleMask: [.borderless, .nonactivatingPanel, .resizable],
                              backing: .buffered, defer: false)
+        configure(window)
+        window.minSize = NSSize(width: 410, height: 165)
+        return window
+    }
+
+    static func configure(_ window: NSPanel) {
         window.isReleasedWhenClosed = false
         window.level = .statusBar
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .canJoinAllApplications, .ignoresCycle]
@@ -31,14 +38,13 @@ final class PPTCueOverlay: ObservableObject {
         window.isOpaque = false
         window.backgroundColor = .clear
         window.sharingType = .none
-        window.minSize = NSSize(width: 410, height: 165)
-        return window
     }
 
     func toggle(model: AppModel, positions: CueReadingPositions) {
         if visible { close(); return }
         let window = Self.makePanel()
         let content = OverlayReader(model: model, sync: model.pptSlideSync, positions: positions,
+                                    openReferences: { [weak self] in self?.references.show(model: model) },
                                     moveScreen: { [weak self] in self?.moveToNextScreen() },
                                     close: { [weak self] in self?.close() })
         let host = NSHostingView(rootView: content)
@@ -76,7 +82,7 @@ final class PPTCueOverlay: ObservableObject {
     }
 }
 
-private struct PanelDragArea: NSViewRepresentable {
+struct PanelDragArea: NSViewRepresentable {
     final class Handle: NSView {
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
         override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
@@ -93,6 +99,7 @@ private struct OverlayReader: View {
     @ObservedObject var model: AppModel
     @ObservedObject var sync: PPTSlideSyncMonitor
     @ObservedObject var positions: CueReadingPositions
+    let openReferences: () -> Void
     let moveScreen: () -> Void
     let close: () -> Void
     @AppStorage("presentationCueCardLanguageFilterV1") private var language = CueCardLanguageFilter.all.rawValue
@@ -171,6 +178,8 @@ private struct OverlayReader: View {
                             .help("글자 작게")
                         Button { size = min(48, size + 2) } label: { Image(systemName: "textformat.size.larger") }
                             .help("글자 크게")
+                        Button(action: openReferences) { Image(systemName: "book.fill") }
+                            .help("예상 질문과 약어 설명을 별도 창에서 보기")
                         Button { adjustingOpacity = true } label: {
                             Image(systemName: "circle.lefthalf.filled")
                         }.help("배경 투명도 변경")

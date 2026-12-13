@@ -63,3 +63,15 @@ import Testing
     #expect(!reference.paired)
     #expect(reference.paragraphs == ["오늘은 발표를 시작합니다."])
 }
+
+@MainActor
+@Test func pptOverlayReferenceSearchPanel() {
+    _ = NSApplication.shared
+    let window = FloatingCueReferences.makePanel()
+    defer { window.close() }
+    #expect(window.canBecomeKey)
+    #expect(!window.hidesOnDeactivate)
+    #expect(window.styleMask.contains([.nonactivatingPanel, .resizable]))
+    #expect(window.collectionBehavior.contains([.fullScreenAuxiliary, .canJoinAllSpaces]))
+    #expect(window.sharingType == .none)
+}
