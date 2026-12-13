@@ -6,7 +6,8 @@ struct FocusedCueReader: View {
     let filter: CueCardLanguageFilter
     let coverage: CueCardCoverageSummary?
     let fontSize: CGFloat
-    @State private var position = 0
+    @Binding var position: Int
+    let nextTitle: String?
     @State private var lines: [Line] = []
 
     struct Line {
@@ -46,25 +47,46 @@ struct FocusedCueReader: View {
                 let line = lines[position]
                 HStack {
                     Text("지금 문장").font(.headline)
-                    Text("\(position + 1) / \(lines.count)").monospacedDigit().foregroundStyle(.secondary)
+                    Menu {
+                        ForEach(lines.indices, id: \.self) { index in
+                            Button("\(index + 1). \(lines[index].text.prefix(55))") { position = index }
+                        }
+                    } label: {
+                        Text("\(position + 1) / \(lines.count)").monospacedDigit()
+                    }
+                    .fixedSize()
+                    .help("읽을 문장으로 바로 이동")
                     if coverage?.byBlockID[line.blockID]?.status == .mentioned {
                         Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).accessibilityLabel("언급 완료")
                     }
                     Spacer()
                     Button("이전 ↑") { step(-1) }.disabled(position == 0)
-                    Button("다음 ␣") { step(1) }.disabled(position + 1 == lines.count)
+                    Button("다음 ␣") { step(1) }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(position + 1 == lines.count)
                 }
+                ProgressView(value: Double(position + 1), total: Double(lines.count))
+                    .tint(.purple)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         if let hint = line.hint {
-                            Text(hint).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                            Text(hint).font(.system(size: max(15, fontSize))).foregroundStyle(.secondary).lineLimit(2)
                         }
-                        Text(line.text).font(.system(size: max(30, fontSize * 1.7), weight: .semibold))
+                        Text(line.text).font(.system(size: max(30, fontSize * 1.85), weight: .semibold))
                             .lineSpacing(6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(16)
+                            .background(Color.purple.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
                         if position + 1 < lines.count {
                             Divider()
                             Text("다음 문장").font(.caption.bold()).foregroundStyle(.secondary)
                             Text(lines[position + 1].text).font(.system(size: max(19, fontSize * 1.1)))
+                                .foregroundStyle(.secondary)
+                        } else if let nextTitle {
+                            Label("다음 카드 →  \(nextTitle)", systemImage: "rectangle.stack")
+                                .font(.headline)
+                        } else {
+                            Label("마지막 문장", systemImage: "flag.checkered")
                                 .foregroundStyle(.secondary)
                         }
                     }

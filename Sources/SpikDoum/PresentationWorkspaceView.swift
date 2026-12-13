@@ -20,6 +20,7 @@ struct PresentationWorkspaceView: View {
     @State private var holdCaptionList = false
     @State private var liveCaptionDragStart: Double? = nil
     @State private var focusedCueBlockID: String? = nil
+    @State private var readingPositions: [String: Int] = [:]
     @State private var showingCardReadabilityPopover = false
     @State private var showOnlyUnmentionedCues = false
     @State private var quickEditingCardIndex: Int? = nil
@@ -575,6 +576,10 @@ struct PresentationWorkspaceView: View {
                     .tint(.red)
                 } else {
                     Button {
+                        if !session.inQAMode && !editingNotes && quickEditingCardIndex == nil {
+                            cueCardFocusMode = true
+                            headerExpanded = false
+                        }
                         model.startPresentation()
                     } label: {
                         Label("발표 시작", systemImage: "play.circle.fill")
@@ -1585,9 +1590,12 @@ struct PresentationWorkspaceView: View {
                             let spokenFilter: CueCardLanguageFilter = formatted.isBilingual && effectiveFilter == .all
                                 ? ((model.sourceLanguageSpec?.code ?? model.lastFixedLanguage).hasPrefix("ko") ? .korean : .english)
                                 : effectiveFilter
+                            let key = "\(model.selectedID?.uuidString ?? "")-\(card.id)-\(spokenFilter.rawValue)"
                             FocusedCueReader(content: formatted, filter: spokenFilter, coverage: coverage,
-                                             fontSize: CGFloat(session.cueCardFontSize))
-                                .id("\(card.id)-\(spokenFilter.rawValue)")
+                                             fontSize: CGFloat(session.cueCardFontSize),
+                                             position: $readingPositions[key, default: 0],
+                                             nextTitle: cards.indices.contains(activeIndex + 1) ? cards[activeIndex + 1].title : nil)
+                                .id(key)
                         } else {
                     // Scrollable Card Body with Comfortable Measure (clean card-unit coverage without per-line noise)
                     ScrollViewReader { bodyProxy in
@@ -1723,7 +1731,7 @@ struct PresentationWorkspaceView: View {
                 after: activeIndex,
                 languageFilter: cueCardLanguageFilter
             )
-            if !upcomingSlides.isEmpty && !hideUpcomingHighlightsPanel {
+            if !cueCardFocusMode && !upcomingSlides.isEmpty && !hideUpcomingHighlightsPanel {
                 upcomingSlidesHighlightsSection(upcomingSlides)
             }
 
@@ -1770,7 +1778,7 @@ struct PresentationWorkspaceView: View {
 
                     Spacer()
 
-                    if hideUpcomingHighlightsPanel && !upcomingSlides.isEmpty {
+                    if !cueCardFocusMode && hideUpcomingHighlightsPanel && !upcomingSlides.isEmpty {
                         upcomingSlidesRestoreButton(count: upcomingSlides.count)
                     }
 
@@ -1783,7 +1791,7 @@ struct PresentationWorkspaceView: View {
                     .disabled(activeIndex >= cards.count - 1)
                 }
                 .controlSize(.regular)
-            } else if hideUpcomingHighlightsPanel && !upcomingSlides.isEmpty {
+            } else if !cueCardFocusMode && hideUpcomingHighlightsPanel && !upcomingSlides.isEmpty {
                 HStack {
                     Spacer()
                     upcomingSlidesRestoreButton(count: upcomingSlides.count)
