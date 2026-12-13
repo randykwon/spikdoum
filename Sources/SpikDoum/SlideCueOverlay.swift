@@ -22,6 +22,7 @@ final class SlideCueOverlay: ObservableObject {
     private var highlight: NSPanel?
     private var placement: NSPanel?
     private var hovered: Int?
+    private let completedAlpha: CGFloat = 0.22
     private var lastControlFrame: CGRect = .zero
     private var frame = CGRect.zero
     private var pinnedWindow: CGWindowID?
@@ -235,7 +236,21 @@ final class SlideCueOverlay: ObservableObject {
                 ?? items.firstIndex { !checked.contains($0.id) } ?? index
         }
         model.updatePresentation(saveImmediately: true) { $0.checkedSlideCues = checked }
-        redraw()
+        if placing != nil { redraw(); return }
+        for (number, badge) in badges {
+            guard let view = badge.contentView as? SlideBadgeView else { continue }
+            view.done = checked.contains(items[number].id)
+            view.current = number == current && !view.done
+            view.needsDisplay = true
+        }
+        let done = checked.contains(id)
+        if done {
+            // Suppress the tip until the pointer leaves the just-checked badge.
+            if let previous = hovered, previous != index { updateOpacity(previous, hovering: false) }
+            hovered = index
+            dismissTip()
+        }
+        updateOpacity(index, hovering: !done)
     }
 
     func resetChecks() {
@@ -271,10 +286,7 @@ final class SlideCueOverlay: ObservableObject {
     private func clearMarkers() {
         for window in badges.values { window.close() }
         badges.removeAll()
-        highlight?.close()
-        highlight = nil
-        tip?.close()
-        tip = nil
+        dismissTip()
         hovered = nil
         placement?.close()
         placement = nil
@@ -325,8 +337,25 @@ final class SlideCueOverlay: ObservableObject {
             view.tint = NSColor(srgbRed: 0.02 + 0.42 * progress, green: 0.51 - 0.36 * progress,
                                 blue: 0.56 + 0.21 * progress, alpha: 1)
             badge.contentView = view
+            badge.alphaValue = done ? completedAlpha : 1
             badges[index] = badge
             badge.orderFrontRegardless()
+        }
+    }
+
+    private func dismissTip() {
+        highlight?.close()
+        highlight = nil
+        tip?.close()
+        tip = nil
+    }
+
+    private func updateOpacity(_ index: Int, hovering: Bool) {
+        guard let badge = badges[index], items.indices.contains(index) else { return }
+        let fade = checked.contains(items[index].id) && !hovering
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = fade ? 0.35 : 0.12
+            badge.animator().alphaValue = fade ? completedAlpha : 1
         }
     }
 
@@ -349,12 +378,11 @@ final class SlideCueOverlay: ObservableObject {
                 return box.contains(CGPoint(x: (point.x - frame.minX) / frame.width, y: (point.y - frame.minY) / frame.height))
             }
         if hovered == index { return }
+        if let previous = hovered { updateOpacity(previous, hovering: false) }
         hovered = index
-        highlight?.close()
-        highlight = nil
-        tip?.close()
-        tip = nil
+        dismissTip()
         guard let index, let badge = badges[index], items.indices.contains(index) else { return }
+        updateOpacity(index, hovering: true)
         let item = items[index]
         if pins[item.id] == nil, let box = matches[index]?.box {
             let target = CGRect(x: frame.minX + box.minX * frame.width, y: frame.minY + box.minY * frame.height,
