@@ -92,6 +92,11 @@ final class SlideCueOverlay: ObservableObject {
         pins = session.slideCuePins ?? [:]
         checked = session.checkedSlideCues ?? []
         current = items.firstIndex { !checked.contains($0.id) } ?? 0
+        if manualScreen { redraw() } else { reload() }
+    }
+
+    func autoSelect() {
+        pinnedWindow = nil
         reload()
     }
 
@@ -201,7 +206,7 @@ final class SlideCueOverlay: ObservableObject {
                 guard !Task.isCancelled, let self, self.generation == token else { return }
                 matches = result
                 status = "자동 연결 \(result.count)/\(scripts.count) · 위치를 직접 조정할 수 있습니다."
-                redraw()
+                if placing == nil { redraw() }
             } catch {
                 guard !Task.isCancelled, self?.generation == token else { return }
                 self?.status = "문구 인식 실패 · 위치 버튼으로 직접 지정하세요."

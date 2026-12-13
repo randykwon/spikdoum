@@ -23,6 +23,7 @@ struct PresentationWorkspaceView: View {
     @State private var focusedCueBlockID: String? = nil
     @StateObject private var readingPositions = CueReadingPositions()
     @StateObject private var cueOverlay = PPTCueOverlay()
+    @StateObject private var directCues = SlideCueOverlay()
     @State private var showingCardReadabilityPopover = false
     @AppStorage("presentationShowCardStripV1") private var showCardStrip = false
     @State private var showOnlyUnmentionedCues = false
@@ -178,6 +179,7 @@ struct PresentationWorkspaceView: View {
             model.cuePageStartedAt = Date()
             referenceTab = nil
             cueOverlay.references.close()
+            directCues.close()
         }
         .onAppear {
             model.ensurePresentationSession()
@@ -193,6 +195,7 @@ struct PresentationWorkspaceView: View {
         .onDisappear {
             cueOverlay.close()
             cueOverlay.references.close()
+            directCues.close()
             model.slidePreviewCapturer.stopLivePreview()
         }
         .onChange(of: pptSync.currentSlideNumber) { _, _ in
@@ -1560,6 +1563,14 @@ struct PresentationWorkspaceView: View {
                                 .fixedSize(horizontal: false, vertical: true)
                                 .frame(maxWidth: .infinity, alignment: .leading)
 
+                            Button {
+                                directCues.toggle(model)
+                            } label: {
+                                Label(directCues.visible ? "직접 발표 닫기" : "슬라이드 직접 발표", systemImage: "scope")
+                            }
+                            .controlSize(.small)
+                            .disabled(model.current?.archivedAt != nil)
+                            .help("PowerPoint 위에 발표 문장 번호 표시 · 전체 화면 공유 시 청중에게 보일 수 있습니다.")
                             floatingCueButton
                                 .controlSize(.regular)
                                 .fixedSize()

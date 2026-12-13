@@ -1,0 +1,158 @@
+import SwiftUI
+
+struct SlideCueControls: View {
+    @ObservedObject var controller: SlideCueOverlay
+    @ObservedObject var model: AppModel
+    @ObservedObject var sync: PPTSlideSyncMonitor
+    @AppStorage("presentationCueCardLanguageFilterV1") private var language = CueCardLanguageFilter.all.rawValue
+
+    private struct Page: Equatable {
+        let card: PresentationCueCard?
+        let language: String
+        let preferred: String
+    }
+
+    var body: some View {
+        let session = model.activePresentation
+        let cards = model.presentationRenderCache.cards(for: session.notesMarkdown)
+        let index = min(max(0, session.activeCardIndex), max(0, cards.count - 1))
+        let page = Page(card: cards.indices.contains(index) ? cards[index] : nil,
+                        language: language, preferred: model.sourceLanguageSpec?.code ?? model.lastFixedLanguage)
+        let count = controller.items.filter { controller.checked.contains($0.id) }.count
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Label("슬라이드 직접 발표", systemImage: "scope")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(height: 24)
+                    .overlay(PanelDragArea())
+                Button("닫기", systemImage: "xmark.circle.fill") { controller.close() }
+                    .labelStyle(.iconOnly)
+            }
+            HStack {
+                Button(sync.isEnabled ? "PPT 연동 중" : "PPT 연동 켜기") {
+                    if sync.isEnabled { sync.refreshNow() } else { sync.setEnabled(true) }
+                }
+                Menu("대상 창") {
+                    Button("PowerPoint 자동 선택") { controller.autoSelect() }
+                    ForEach(controller.windows, id: \.id) { window in
+                        Button((controller.activeID == window.id ? "✓ " : "") +
+                               "\(window.title.isEmpty ? "PowerPoint" : window.title) · \(window.width)×\(window.height)") {
+                            controller.reload(window: window.id)
+                        }
+                    }
+                    Divider()
+                    ForEach(NSScreen.screens, id: \.self) { screen in
+                        Button("수동 화면 · \(screen.localizedName)") { controller.useScreen(screen) }
+                    }
+                }
+                .fixedSize()
+                Spacer()
+                Button("다시 인식", systemImage: "arrow.clockwise") { controller.reload() }
+            }
+            .controlSize(.small)
+            Text(controller.status).font(.caption).foregroundStyle(.secondary)
+            if let placing = controller.placing {
+                HStack {
+                    Text("\(placing + 1)번 위치를 슬라이드에서 클릭하세요.").foregroundStyle(.mint)
+                    Spacer()
+                    Button("취소") { controller.redraw() }
+                }
+            } else {
+                Text("문구나 번호에 마우스를 올려 대본 보기 · 번호 클릭으로 체크")
+                    .font(.caption).foregroundStyle(.mint)
+            }
+            HStack {
+                Text(page.card?.title ?? "큐카드 없음").font(.headline).lineLimit(1)
+                Spacer()
+                Text("\(count)/\(controller.items.count) 완료").monospacedDigit().foregroundStyle(.mint)
+            }
+            ProgressView(value: Double(count), total: Double(max(1, controller.items.count))).tint(.mint)
+            if controller.items.isEmpty {
+                Text("해당 페이지에 발표 문장이 없습니다.").frame(maxHeight: .infinity)
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 6) {
+                            ForEach(Array(controller.items.enumerated()), id: \.element.id) { index, item in
+                                row(index, item).id(index)
+                            }
+                        }
+                    }
+                    .onChange(of: controller.current) { _, index in proxy.scrollTo(index, anchor: .center) }
+                    .onChange(of: page) { _, _ in proxy.scrollTo(controller.current, anchor: .top) }
+                }
+            }
+            HStack {
+                Button("이전", systemImage: "chevron.left") { go(index - 1) }
+                    .disabled(index == 0 || sync.isSendingCommand)
+                Text("\(cards.isEmpty ? 0 : index + 1)/\(cards.count)").monospacedDigit()
+                Button("다음", systemImage: "chevron.right") { go(index + 1) }
+                    .disabled(index + 1 >= cards.count || sync.isSendingCommand)
+                Spacer()
+                Button("이 페이지 체크 초기화") { controller.resetChecks() }.disabled(count == 0)
+            }
+            .controlSize(.small)
+            Text("전체 화면 공유 시 표시될 수 있습니다. PPT 창만 공유하세요.")
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Color(red: 0.06, green: 0.08, blue: 0.12).opacity(0.97), in: RoundedRectangle(cornerRadius: 14))
+        .environment(\.colorScheme, .dark)
+        .allowsWindowActivationEvents()
+        .onChange(of: page, initial: true) { _, newPage in
+            guard let card = newPage.card else { controller.load(page: 0, items: []); return }
+            let content = model.presentationRenderCache.formattedCard(for: card, in: session.notesMarkdown)
+            var filter = CueCardLanguageFilter(rawValue: newPage.language) ?? .all
+            if !content.isBilingual { filter = .all }
+            else if filter == .all { filter = newPage.preferred.hasPrefix("ko") ? .korean : .english }
+            controller.load(page: card.index, items: SlideCueItem.items(card: card, content: content, filter: filter))
+        }
+    }
+
+    private func go(_ index: Int) {
+        if sync.isEnabled && sync.autoSyncCueCardsToPPT && sync.connectedApp != nil {
+            sync.perform(.goToSlide(index + 1))
+        } else {
+            model.updatePresentation { $0.activeCardIndex = index }
+        }
+    }
+
+    private func row(_ index: Int, _ item: SlideCueItem) -> some View {
+        let done = controller.checked.contains(item.id)
+        let manual = controller.pins[item.id] != nil
+        return HStack(alignment: .top, spacing: 8) {
+            Button { controller.check(index) } label: {
+                Image(systemName: done ? "checkmark.circle.fill" : "circle")
+                    .font(.title3).foregroundStyle(done ? Color.green : .secondary)
+            }
+            .buttonStyle(.plain)
+            .help("완료 표시 또는 취소")
+            Button { controller.select(index) } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("\(index + 1). \(item.text)").font(.system(size: 15, weight: .medium))
+                    if let hint = item.hint { Text(hint).foregroundStyle(.secondary) }
+                    Text(manual ? "직접 지정" : controller.matches[index].map { "자동 · \($0.text)" } ?? "위치 미지정")
+                        .font(.caption).foregroundStyle(manual || controller.matches[index] != nil ? Color.mint : .orange)
+                        .lineLimit(1)
+                }
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.plain)
+            VStack {
+                Button("위치") { controller.beginPlacement(index) }
+                    .disabled(controller.activeID == nil && !controller.manualScreen)
+                if manual {
+                    Button("해제") { controller.setPin(index, point: nil) }
+                        .help("수동 위치를 지우고 자동 연결로 복원")
+                }
+            }.controlSize(.small)
+        }
+        .padding(8)
+        .background(controller.current == index ? Color.teal.opacity(0.28) : Color.white.opacity(0.06),
+                    in: RoundedRectangle(cornerRadius: 8))
+    }
+}
