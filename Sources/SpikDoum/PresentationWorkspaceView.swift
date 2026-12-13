@@ -1743,6 +1743,11 @@ struct PresentationWorkspaceView: View {
                     }
                     }
 
+                    if quickEditingCardIndex != card.index {
+                        Divider()
+                        CueNarrationBar(content: formatted)
+                            .id("\(model.selectedID?.uuidString ?? "")-\(card.id)")
+                    }
                     Divider()
                     HStack(spacing: 8) {
                         Button("예상 질문", systemImage: "questionmark.bubble") { referenceTab = .questions }
