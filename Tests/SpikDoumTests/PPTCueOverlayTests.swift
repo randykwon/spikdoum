@@ -75,3 +75,15 @@ import Testing
     #expect(window.collectionBehavior.contains([.fullScreenAuxiliary, .canJoinAllSpaces]))
     #expect(window.sharingType == .none)
 }
+
+@Test func pptOverlayPointerSnapshots() {
+    let on = PPTSlideSyncMonitor.parseSnapshot("PowerPoint|3|20|1|black:pointer-on|Deck.pptx")
+    #expect(on?.pointerVisible == true)
+    #expect(on?.screenMode == .black)
+    #expect(on?.presentationName == "Deck.pptx")
+    #expect(PPTSlideSyncMonitor.parseSnapshot("PowerPoint|3|20|1|normal:pointer-off|Deck.pptx")?.pointerVisible == false)
+    #expect(PPTSlideSyncMonitor.parseSnapshot("PowerPoint|3|20|0|normal|Deck.pptx")?.pointerVisible == nil)
+    let script = PPTSlideSyncMonitor.buildControlScript(for: .togglePointer)
+    #expect(script.contains("set pointer type of ssv to slide show pointer always hidden"))
+    #expect(script.contains("set pointer type of ssv to slide show pointer arrow"))
+}

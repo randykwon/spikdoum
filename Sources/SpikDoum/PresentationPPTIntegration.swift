@@ -541,6 +541,7 @@ struct PPTSlideSnapshot: Equatable, Sendable {
     var isSlideShowRunning: Bool
     var screenMode: PPTScreenMode
     var presentationPath: String = ""
+    var pointerVisible: Bool? = nil
 }
 
 enum PPTSlideShowMode: String, CaseIterable, Equatable, Sendable {
@@ -585,6 +586,7 @@ enum PPTControlAction: Equatable, Sendable {
     case firstSlide
     case lastSlide
     case goToSlide(Int)
+    case togglePointer
     case toggleBlackScreen
     case toggleWhiteScreen
     case bringToFront
@@ -728,6 +730,7 @@ final class PPTSlideSyncMonitor: ObservableObject {
     @Published private(set) var presentationPath: String? = nil
     @Published private(set) var currentSlideNumber: Int? = nil
     @Published private(set) var totalSlides: Int? = nil
+    @Published private(set) var pointerVisible: Bool?
     @Published private(set) var isSlideShowRunning = false
     @Published private(set) var screenMode: PPTScreenMode = .normal
     @Published private(set) var statusLabel = "PPT 연동 꺼짐"
@@ -777,6 +780,7 @@ final class PPTSlideSyncMonitor: ObservableObject {
         currentSlideNumber = nil
         totalSlides = nil
         isSlideShowRunning = false
+        pointerVisible = nil
         screenMode = .normal
         lastDeckSignature = nil
         wasSlideShowRunning = false
@@ -839,6 +843,7 @@ final class PPTSlideSyncMonitor: ObservableObject {
             if presentationPath != nextPresentationPath { presentationPath = nextPresentationPath }
             if totalSlides != nextTotalSlides { totalSlides = nextTotalSlides }
             if isSlideShowRunning != snapshot.isSlideShowRunning { isSlideShowRunning = snapshot.isSlideShowRunning }
+            if pointerVisible != snapshot.pointerVisible { pointerVisible = snapshot.pointerVisible }
             if screenMode != snapshot.screenMode { screenMode = snapshot.screenMode }
             if statusLabel != nextStatusLabel { statusLabel = nextStatusLabel }
             if currentSlideNumber != snapshot.currentSlide {
@@ -858,6 +863,7 @@ final class PPTSlideSyncMonitor: ObservableObject {
             if currentSlideNumber != nil { currentSlideNumber = nil }
             if totalSlides != nil { totalSlides = nil }
             if isSlideShowRunning != false { isSlideShowRunning = false }
+            if pointerVisible != nil { pointerVisible = nil }
             if screenMode != .normal { screenMode = .normal }
             lastDeckSignature = nil
             wasSlideShowRunning = false
@@ -913,7 +919,8 @@ final class PPTSlideSyncMonitor: ObservableObject {
             totalSlides: max(0, total),
             isSlideShowRunning: running,
             screenMode: mode,
-            presentationPath: pathPart
+            presentationPath: pathPart,
+            pointerVisible: modeRaw.hasSuffix(":pointer-on") ? true : (modeRaw.hasSuffix(":pointer-off") ? false : nil)
         )
     }
 
@@ -951,6 +958,14 @@ final class PPTSlideSyncMonitor: ObservableObject {
                             set stText to "white"
                         else if stVal is slide show state paused then
                             set stText to "paused"
+                        end if
+                    end try
+                    try
+                        set pointerMode to pointer type of ssv
+                        if pointerMode is slide show pointer arrow or pointerMode is slide show pointer pen then
+                            set stText to stText & ":pointer-on"
+                        else
+                            set stText to stText & ":pointer-off"
                         end if
                     end try
                     return "PowerPoint|" & (curIdx as string) & "|" & (totalCnt as string) & "|1|" & stText & "|" & deckName & tab & deckPath
@@ -1238,6 +1253,19 @@ final class PPTSlideSyncMonitor: ObservableObject {
                 end tell
             """
 
+        case .togglePointer:
+            pptActionBlock = """
+                if (count of slide show windows) = 0 then error "SHOW_NOT_RUNNING"
+                set ssv to slide show view of slide show window 1
+                set pointerMode to pointer type of ssv
+                if pointerMode is slide show pointer arrow or pointerMode is slide show pointer pen then
+                    set pointer type of ssv to slide show pointer always hidden
+                else
+                    set pointer type of ssv to slide show pointer arrow
+                end if
+            """
+            keynoteActionBlock = "error \"POINTER_PPT_ONLY\""
+
         case .toggleBlackScreen:
             pptActionBlock = """
                 if (count of slide show windows) = 0 then error "SHOW_NOT_RUNNING"
@@ -1310,6 +1338,9 @@ final class PPTSlideSyncMonitor: ObservableObject {
 
     nonisolated private static func executeControlAction(_ action: PPTControlAction) async -> Result<PPTSlideSnapshot?, CloudFailure> {
         let apps = runningPresentationApps()
+        if action == .togglePointer && !apps.contains(.powerPoint) {
+            return .failure(CloudFailure(message: "포인터는 PowerPoint 슬라이드 쇼에서만 사용할 수 있습니다."))
+        }
         guard let targetApp = apps.first else {
             return .failure(CloudFailure(message: "Microsoft PowerPoint(또는 Keynote)가 실행 중이 아닙니다. 발표 파일을 먼저 열어주세요."))
         }
@@ -1329,6 +1360,9 @@ final class PPTSlideSyncMonitor: ObservableObject {
             }
             if errMsg.contains("NO_DECK") {
                 return .failure(CloudFailure(message: "열려 있는 \(targetApp.rawValue) 프레젠테이션 파일이 없습니다."))
+            }
+            if action == .togglePointer && errMsg.contains("SHOW_NOT_RUNNING") {
+                return .failure(CloudFailure(message: "먼저 PowerPoint 슬라이드 쇼를 시작하세요."))
             }
             if errMsg.contains("SHOW_NOT_RUNNING") {
                 return .failure(CloudFailure(message: "블랙/화이트 화면 전환은 슬라이드 쇼 실행 중에만 사용할 수 있습니다."))

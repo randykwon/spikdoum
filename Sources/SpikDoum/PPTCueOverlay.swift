@@ -178,6 +178,18 @@ private struct OverlayReader: View {
                             .help("글자 작게")
                         Button { size = min(48, size + 2) } label: { Image(systemName: "textformat.size.larger") }
                             .help("글자 크게")
+                        Button { sync.perform(.togglePointer) } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: "cursorarrow")
+                                Text(sync.pointerVisible.map { $0 ? "ON" : "OFF" } ?? "포인터")
+                            }
+                            .padding(.horizontal, 5)
+                            .frame(height: 22)
+                            .background(sync.pointerVisible == true ? Color.indigo : .white.opacity(0.14), in: RoundedRectangle(cornerRadius: 5))
+                            .contentShape(Rectangle())
+                        }
+                        .disabled(sync.isSendingCommand)
+                        .help("PowerPoint 슬라이드 쇼 화살표 포인터 표시 또는 숨기기")
                         Button(action: openReferences) { Image(systemName: "book.fill") }
                             .help("예상 질문과 약어 설명을 별도 창에서 보기")
                         Button { adjustingOpacity = true } label: {
@@ -190,11 +202,22 @@ private struct OverlayReader: View {
             .font(.system(size: 12, weight: .semibold))
             .frame(height: 22)
             .background(.black.opacity(0.55 * (1 - opacity)), in: RoundedRectangle(cornerRadius: 7))
+            if let error = sync.lastControlError {
+                Button { sync.lastControlError = nil } label: {
+                    Label(error, systemImage: "xmark.circle").font(.caption).lineLimit(2).foregroundStyle(.orange)
+                }
+            }
             if let content {
                 let card = cards[page]
                 OverlaySentences(content: content, filter: filter, size: size, showKorean: showKorean,
                                  position: positions.binding(session: model.selectedID, card: card.id, filter: filter),
-                                 sync: sync)
+                                 sync: sync, page: page, pageCount: cards.count) { target in
+                    if sync.isEnabled && sync.autoSyncCueCardsToPPT && sync.connectedApp != nil {
+                        sync.perform(.goToSlide(target + 1))
+                    } else {
+                        model.updatePresentation { $0.activeCardIndex = target }
+                    }
+                }
                     .id("\(model.selectedID?.uuidString ?? "")-\(card.id)-\(filter.rawValue)")
             } else {
                 Text("발표 자료를 가져오면 큐카드가 표시됩니다.").frame(maxHeight: .infinity)
@@ -232,6 +255,9 @@ private struct OverlaySentences: View {
     let showKorean: Bool
     @Binding var position: Int
     @ObservedObject var sync: PPTSlideSyncMonitor
+    let page: Int
+    let pageCount: Int
+    let selectPage: (Int) -> Void
     @State private var lines: [FocusedCueReader.Line] = []
     @State private var notes: OverlayKoreanNotes?
 
@@ -250,30 +276,14 @@ private struct OverlaySentences: View {
             } else {
                 Text("이 페이지에 읽을 문장이 없습니다.").frame(maxHeight: .infinity)
             }
-            HStack(spacing: 6) {
-                Button {
-                    if sync.isEnabled { sync.refreshNow() } else { sync.setEnabled(true) }
-                } label: {
-                    Label(sync.isEnabled ? (sync.connectedApp == nil ? "PPT 대기" : "PPT 연동 중") : "PPT 연동 켜기",
-                          systemImage: "link")
-                        .foregroundStyle(sync.isEnabled && sync.connectedApp != nil ? Color.mint : .secondary)
-                }
-                Spacer(minLength: 0)
-                if lines.count > 1 {
-                    jump("처음", to: 0)
-                    if lines.count > 2 { jump("중간", to: (lines.count - 1) / 2) }
-                    jump("끝", to: lines.count - 1)
-                }
-                Spacer(minLength: 0)
-                if !lines.isEmpty {
-                    Button("이전", systemImage: "chevron.left") { position -= 1 }.disabled(position <= 0)
-                    Text("\(position + 1)/\(lines.count)").monospacedDigit()
-                    Button("다음", systemImage: "chevron.right") { position += 1 }.disabled(position + 1 >= lines.count)
-                }
+            ViewThatFits(in: .horizontal) {
+                controls(compact: false).fixedSize(horizontal: true, vertical: false)
+                controls(compact: true)
             }
+            .frame(maxWidth: .infinity)
             .font(.system(size: 12, weight: .medium))
             .lineLimit(1)
-            .frame(height: 20)
+            .frame(height: 28)
             .background(.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 6))
         }
         .onChange(of: content.blocks, initial: true) { _, blocks in
@@ -281,6 +291,67 @@ private struct OverlaySentences: View {
             notes = filter == .english ? OverlayKoreanNotes(blocks: blocks, lines: lines) : nil
             if position >= lines.count { position = max(0, lines.count - 1) }
         }
+    }
+
+    private func controls(compact: Bool) -> some View {
+        HStack(spacing: compact ? 4 : 8) {
+            Button {
+                if sync.isEnabled { sync.refreshNow() } else { sync.setEnabled(true) }
+            } label: {
+                Image(systemName: "link")
+                    .foregroundStyle(sync.isEnabled && sync.connectedApp != nil ? Color.mint : .secondary)
+                    .frame(width: 22, height: 28).contentShape(Rectangle())
+            }
+            .help(sync.isEnabled ? sync.statusLabel : "PPT 연동 켜기")
+            pageButton(-1, compact: compact)
+            pageButton(1, compact: compact)
+            Divider().frame(height: 16)
+            if lines.count > 1 {
+                jump("처음", to: 0)
+                if lines.count > 2 { jump("중간", to: (lines.count - 1) / 2) }
+                jump("끝", to: lines.count - 1)
+            }
+            if !lines.isEmpty {
+                Divider().frame(height: 16)
+                Button { position -= 1 } label: {
+                    Image(systemName: "chevron.left").frame(width: 26, height: 28)
+                        .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+                        .contentShape(Rectangle())
+                }
+                .disabled(position <= 0)
+                .help("이전 문장")
+                Text("\(position + 1)/\(lines.count)").monospacedDigit().fixedSize()
+                Button { position += 1 } label: {
+                    HStack(spacing: 4) {
+                        Text(compact ? "다음" : "다음 문장")
+                        Image(systemName: "chevron.right")
+                    }
+                    .font(.system(size: 14, weight: .bold))
+                    .frame(width: compact ? 62 : 104, height: 28)
+                    .background(Color.indigo, in: RoundedRectangle(cornerRadius: 7))
+                    .contentShape(Rectangle())
+                }
+                .disabled(position + 1 >= lines.count)
+                .help("다음 문장")
+            }
+        }
+    }
+
+    private func pageButton(_ direction: Int, compact: Bool) -> some View {
+        let target = page + direction
+        let name = direction < 0 ? "이전 페이지" : "다음 페이지"
+        return Button { selectPage(target) } label: {
+            HStack(spacing: 4) {
+                Image(systemName: direction < 0 ? "backward.end.fill" : "forward.end.fill")
+                if !compact { Text(name) }
+            }
+            .frame(width: compact ? 30 : 86, height: 28)
+            .background(Color.teal.opacity(0.34), in: RoundedRectangle(cornerRadius: 6))
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel(name)
+        .help(name)
+        .disabled(sync.isSendingCommand || !(0..<pageCount).contains(target))
     }
 
     private var script: some View {
