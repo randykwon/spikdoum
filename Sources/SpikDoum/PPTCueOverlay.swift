@@ -77,7 +77,11 @@ private struct OverlayReader: View {
         let page = min(max(0, session.activeCardIndex), max(0, cards.count - 1))
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
-                Image(systemName: "line.3.horizontal").help("드래그해서 위치 이동")
+                Image(systemName: "line.3.horizontal")
+                    .frame(width: 30, height: 22)
+                    .contentShape(Rectangle())
+                    .gesture(WindowDragGesture())
+                    .help("드래그해서 위치 이동")
                 if !cards.isEmpty {
                     Text("\(page + 1)/\(cards.count)").monospacedDigit().foregroundStyle(.mint)
                     Text(cards[page].title).lineLimit(1).truncationMode(.tail)
@@ -109,6 +113,7 @@ private struct OverlayReader: View {
             }
         }
         .buttonStyle(.plain)
+        .allowsWindowActivationEvents()
         .foregroundStyle(.white)
         .padding(14)
         .background(Color(red: 0.055, green: 0.074, blue: 0.115).opacity(opacity), in: RoundedRectangle(cornerRadius: 16))
