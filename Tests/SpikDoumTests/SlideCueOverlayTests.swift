@@ -65,3 +65,22 @@ import Testing
     #expect(match.box.midY > 0.5)
     #expect(match.box.minX < 0.2)
 }
+
+@Test func slideCueEdgeOrdering() {
+    let frame = CGRect(x: -1280, y: 300, width: 1200, height: 700)
+    let blocked = CGRect(x: -460, y: 550, width: 380, height: 450)
+    for count in [0, 1, 2, 5, 10, 80] {
+        let slots = SlidePinLayout.edgeSlots(count: count, frame: frame, occupied: [blocked])
+        #expect(slots.count == count)
+        #expect(slots.prefix((count + 1) / 2).allSatisfy { $0.midY > frame.midY })
+        #expect(slots.dropFirst((count + 1) / 2).allSatisfy { $0.midY < frame.midY })
+        for (i, rect) in slots.enumerated() {
+            #expect(frame.contains(rect) && !rect.intersects(blocked))
+            #expect(!slots.prefix(i).contains { $0.intersects(rect) })
+            if i > 0 {
+                let previous = slots[i-1]
+                #expect(previous.midY > rect.midY || (previous.midY == rect.midY && previous.midX < rect.midX))
+            }
+        }
+    }
+}

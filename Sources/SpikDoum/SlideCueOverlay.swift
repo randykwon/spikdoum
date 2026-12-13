@@ -22,6 +22,7 @@ final class SlideCueOverlay: ObservableObject {
     private var highlight: NSPanel?
     private var placement: NSPanel?
     private var hovered: Int?
+    private var lastControlFrame: CGRect = .zero
     private var frame = CGRect.zero
     private var pinnedWindow: CGWindowID?
     private var scan: Task<Void, Never>?
@@ -284,23 +285,45 @@ final class SlideCueOverlay: ObservableObject {
         clearMarkers()
         guard !frame.isEmpty, !hidden else { return }
         var occupied: [CGRect] = []
+        var rects: [Int: CGRect] = [:]
+        var missing: [Int] = []
+        lastControlFrame = control?.frame ?? .zero
         for (index, item) in items.enumerated() {
             let point: CGPoint
             if let pin = pins[item.id] {
                 point = pin
             } else if let box = matches[index]?.box {
                 point = CGPoint(x: box.minX - 18 / frame.width, y: box.midY)
-            } else { continue }
+            } else {
+                missing.append(index)
+                continue
+            }
             let rect = SlidePinLayout.pin(point, frame: frame, occupied: occupied)
+            guard !occupied.contains(where: { $0.intersects(rect) }) else {
+                missing.append(index)
+                continue
+            }
             occupied.append(rect)
+            rects[index] = rect
+        }
+        let screen = NSScreen.screens.first { $0.frame.contains(CGPoint(x: frame.midX, y: frame.midY)) }
+        let safeFrame = screen.map { frame.intersection($0.visibleFrame) } ?? frame
+        let slots = SlidePinLayout.edgeSlots(count: missing.count, frame: safeFrame,
+                                             occupied: occupied + [lastControlFrame])
+        for (index, rect) in zip(missing, slots) { rects[index] = rect }
+        for (index, item) in items.enumerated() {
+            guard let rect = rects[index] else { continue }
             let badge = panel(size: rect.size)
             badge.setFrame(rect, display: false)
             let done = checked.contains(item.id)
-            let color: Color = done ? .green : (index == current ? .teal : (index < current ? .orange : .indigo))
+            let progress = CGFloat(index) / CGFloat(max(1, items.count - 1))
             let view = SlideBadgeView(frame: CGRect(origin: .zero, size: rect.size))
             view.click = { [weak self] in self?.check(index) }
-            view.label = done ? "✓" : "\(index + 1)"
-            view.tint = NSColor(color)
+            view.label = "\(index + 1)"
+            view.done = done
+            view.current = index == current && !done
+            view.tint = NSColor(srgbRed: 0.02 + 0.42 * progress, green: 0.51 - 0.36 * progress,
+                                blue: 0.56 + 0.21 * progress, alpha: 1)
             badge.contentView = view
             badges[index] = badge
             badge.orderFrontRegardless()
@@ -316,6 +339,9 @@ final class SlideCueOverlay: ObservableObject {
             redraw()
         }
         guard !hidden, placing == nil else { return }
+        if let control, lastControlFrame != control.frame, !control.inLiveResize {
+            redraw()
+        }
         let point = NSEvent.mouseLocation
         let index = badges.first(where: { $0.value.frame.contains(point) })?.key ??
             items.indices.first { i in
@@ -384,18 +410,32 @@ private final class SlidePlacementView: NSView {
 private final class SlideBadgeView: NSView {
     var click: (() -> Void)?
     var label = ""
+    var current = false
+    var done = false
     var tint = NSColor.systemIndigo
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
     override func mouseDown(with event: NSEvent) { click?() }
     override func draw(_ dirtyRect: NSRect) {
-        let path = NSBezierPath(ovalIn: bounds.insetBy(dx: 1, dy: 1))
+        let path = NSBezierPath(ovalIn: bounds.insetBy(dx: 1.5, dy: 1.5))
         tint.setFill()
         path.fill()
-        NSColor.white.setStroke()
+        (current ? NSColor.systemYellow : NSColor.white).setStroke()
+        path.lineWidth = current ? 3 : 1
         path.stroke()
         let text = NSAttributedString(string: label, attributes: [.foregroundColor: NSColor.white, .font: NSFont.boldSystemFont(ofSize: 13)])
         let size = text.size()
         text.draw(at: CGPoint(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2))
+        if done {
+            NSColor.systemGreen.setFill()
+            NSBezierPath(ovalIn: CGRect(x: 16, y: 0, width: 12, height: 12)).fill()
+            let tick = NSBezierPath()
+            tick.move(to: CGPoint(x: 19, y: 6))
+            tick.line(to: CGPoint(x: 21, y: 4))
+            tick.line(to: CGPoint(x: 25, y: 8))
+            NSColor.white.setStroke()
+            tick.lineWidth = 1.8
+            tick.stroke()
+        }
     }
 }

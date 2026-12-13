@@ -78,6 +78,35 @@ enum SlidePinLayout {
         CGRect(x: frame.minX, y: primaryHeight - frame.maxY, width: frame.width, height: frame.height)
     }
 
+    // Number from left to right, filling the top half before the bottom half.
+    static func edgeSlots(count: Int, frame: CGRect, occupied: [CGRect]) -> [CGRect] {
+        guard count > 0, frame.width >= 44, frame.height >= 44 else { return [] }
+        let columns = Int((frame.width - 10) / 34)
+        let rows = Int((frame.height - 10) / 34)
+        let x0 = frame.midX - CGFloat(columns - 1) * 17 - 14
+        func slots(top: Bool, limit: Int) -> [CGRect] {
+            var result: [CGRect] = []
+            for row in 0..<(top ? (rows + 1) / 2 : rows / 2) {
+                guard result.count < limit else { break }
+                let y = top ? frame.maxY - 36 - CGFloat(row * 34) : frame.minY + 8 + CGFloat(row * 34)
+                let available = (0..<columns).compactMap { column -> CGRect? in
+                    let rect = CGRect(x: x0 + CGFloat(column * 34), y: y, width: 28, height: 28)
+                    return occupied.contains { $0.intersects(rect.insetBy(dx: -2, dy: -2)) } ? nil : rect
+                }
+                let n = min(available.count, limit - result.count)
+                let start = (available.count - n) / 2
+                result += available[start..<(start + n)]
+            }
+            return result
+        }
+        var top = slots(top: true, limit: (count + 1) / 2)
+        let bottom = slots(top: false, limit: count - top.count)
+        if top.count + bottom.count < count {
+            top = slots(top: true, limit: count - bottom.count)
+        }
+        return top + bottom.sorted { $0.minY == $1.minY ? $0.minX < $1.minX : $0.minY > $1.minY }
+    }
+
     static func pin(_ point: CGPoint, frame: CGRect, occupied: [CGRect]) -> CGRect {
         let side: CGFloat = 28
         let x = min(max(frame.minX, frame.minX + point.x * frame.width - side/2), frame.maxX - side)
