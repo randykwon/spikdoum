@@ -208,6 +208,8 @@ struct PresentationSession: Codable, Equatable, Sendable {
     var questionNotes: [PresentationQuestionNote]? = nil
     var autoMentionedCues: [String: Date]? = nil
     var spokenCueOverrides: [String: Bool]? = nil
+    var slideCuePins: [String: CGPoint]? = nil
+    var checkedSlideCues: Set<String>? = nil
 
     var resolvedQuestionNotes: [PresentationQuestionNote] {
         questionNotes ?? []
@@ -243,6 +245,7 @@ struct PresentationSession: Codable, Equatable, Sendable {
         copy.questionNotes = []
         copy.autoMentionedCues = nil
         copy.spokenCueOverrides = nil
+        copy.checkedSlideCues = nil
         copy.checklist = checklist.map { item in
             PresentationChecklistItem(
                 id: UUID(),
