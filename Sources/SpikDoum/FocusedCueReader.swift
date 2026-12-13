@@ -8,6 +8,7 @@ struct FocusedCueReader: View {
     let fontSize: CGFloat
     @Binding var position: Int
     let nextTitle: String?
+    var overlayVisible = false
     @State private var lines: [Line] = []
 
     struct Line {
@@ -66,7 +67,7 @@ struct FocusedCueReader: View {
                         Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).accessibilityLabel("언급 완료")
                     }
                     Spacer()
-                    Button("이전 ↑") { step(-1) }.disabled(position == 0)
+                    Button(overlayVisible ? "이전 ←" : "이전 ↑") { step(-1) }.disabled(position == 0)
                     Button("다음 ␣") { step(1) }
                         .buttonStyle(.borderedProminent)
                         .disabled(position + 1 == lines.count)
@@ -114,7 +115,7 @@ struct FocusedCueReader: View {
         }
         .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(ReadingSpaceShortcut(enabled: !lines.isEmpty, previous: { step(-1) }) { step(1) })
+        .background(ReadingSpaceShortcut(enabled: !lines.isEmpty, previous: overlayVisible ? nil : { step(-1) }) { step(1) })
         .onChange(of: content.blocks, initial: true) { _, blocks in
             lines = Self.sentences(blocks, filter: filter)
             position = min(position, max(0, lines.count - 1))

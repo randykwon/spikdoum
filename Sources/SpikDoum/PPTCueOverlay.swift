@@ -376,6 +376,14 @@ private struct OverlaySentences: View {
             .frame(height: footerHeight)
             .background(.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 6))
         }
+        .background {
+            OverlayArrowKeys(slideShowApp: sync.isEnabled && sync.isSlideShowRunning
+                ? sync.connectedApp.flatMap { PPTProviderApp(rawValue: $0)?.bundleIdentifier } : nil) { arrow in
+                let target = arrow.destination(position: position, count: lines.count, page: page, pages: pageCount)
+                if let sentence = target.sentence { position = sentence }
+                if let page = target.page, !sync.isSendingCommand { selectPage(page) }
+            }
+        }
         .onChange(of: content.blocks, initial: true) { _, blocks in
             lines = FocusedCueReader.sentences(blocks, filter: filter)
             notes = filter == .english ? OverlayKoreanNotes(blocks: blocks, lines: lines) : nil
@@ -409,7 +417,7 @@ private struct OverlaySentences: View {
                         .contentShape(Rectangle())
                 }
                 .disabled(position <= 0)
-                .help("이전 문장")
+                .help("이전 문장 (←)")
                 Text("\(position + 1)/\(lines.count)").monospacedDigit().fixedSize()
                 Button { position += 1 } label: {
                     HStack(spacing: 4) {
@@ -422,7 +430,7 @@ private struct OverlaySentences: View {
                     .contentShape(Rectangle())
                 }
                 .disabled(position + 1 >= lines.count)
-                .help("다음 문장")
+                .help("다음 문장 (→)")
             }
         }
     }
@@ -440,7 +448,7 @@ private struct OverlaySentences: View {
             .contentShape(Rectangle())
         }
         .accessibilityLabel(name)
-        .help(name)
+        .help(direction < 0 ? "이전 페이지 (↑)" : "다음 페이지 (↓)")
         .disabled(sync.isSendingCommand || !(0..<pageCount).contains(target))
     }
 

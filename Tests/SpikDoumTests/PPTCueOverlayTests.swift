@@ -107,3 +107,19 @@ import Testing
     #expect(notes.anchors == [0, 0, 1, 3])
     #expect(notes.anchor(for: 3) == 3)
 }
+
+@Test func pptOverlayArrowNavigation() {
+    func move(_ code: UInt32, from index: Int = 2) -> (sentence: Int?, page: Int?) {
+        OverlayArrow(rawValue: code)!.destination(position: index, count: 5, page: index, pages: 5)
+    }
+    #expect(move(123).sentence == 1)
+    #expect(move(124).sentence == 3)
+    #expect(move(125).page == 3)
+    #expect(move(126).page == 1)
+    #expect(move(123).page == nil)
+    #expect(move(125).sentence == nil)
+    #expect(move(123, from: 0).sentence == nil)
+    #expect(move(124, from: 4).sentence == nil)
+    #expect(move(125, from: 4).page == nil)
+    #expect(move(126, from: 0).page == nil)
+}

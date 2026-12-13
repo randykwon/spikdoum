@@ -1627,7 +1627,7 @@ struct PresentationWorkspaceView: View {
                             let nextTitle: String? = cards.indices.contains(activeIndex + 1) ? cards[activeIndex + 1].title : nil
                             FocusedCueReader(content: formatted, filter: spokenFilter, coverage: coverage,
                                              fontSize: CGFloat(session.cueCardFontSize),
-                                             position: progress, nextTitle: nextTitle)
+                                             position: progress, nextTitle: nextTitle, overlayVisible: cueOverlay.visible)
                                 .id(key)
                         } else {
                     // Scrollable Card Body with Comfortable Measure (clean card-unit coverage without per-line noise)
@@ -1807,7 +1807,7 @@ struct PresentationWorkspaceView: View {
                     } label: {
                         Label("이전 카드", systemImage: "chevron.left")
                     }
-                    .keyboardShortcut(.leftArrow, modifiers: [])
+                    .keyboardShortcut(cueOverlay.visible ? nil : KeyboardShortcut(.leftArrow, modifiers: []))
                     .disabled(activeIndex <= 0)
 
                     Spacer()
@@ -1851,7 +1851,7 @@ struct PresentationWorkspaceView: View {
                     } label: {
                         Label("다음 카드", systemImage: "chevron.right")
                     }
-                    .keyboardShortcut(.rightArrow, modifiers: [])
+                    .keyboardShortcut(cueOverlay.visible ? nil : KeyboardShortcut(.rightArrow, modifiers: []))
                     .disabled(activeIndex >= cards.count - 1)
                 }
                 .controlSize(.regular)
