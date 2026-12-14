@@ -77,13 +77,19 @@ final class LiveSTTDisplayStore: ObservableObject {
     }
 
     static func latestUtterance(from fullText: String) -> String {
-        let lines = fullText
-            .components(separatedBy: .newlines)
-            .map { TranslationPolicy.displayText(strippingSourceTag: $0).trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        guard let last = lines.last else { return "" }
-        if last.count <= 240 { return last }
-        return String(last.suffix(240)).trimmingCharacters(in: .whitespacesAndNewlines)
+        // Inspect the tail only. Ignore trailing blank lines and source-only labels.
+        var end = fullText.endIndex
+        while end > fullText.startIndex {
+            let newline = fullText[..<end].lastIndex(where: { $0.isNewline })
+            let start = newline.map { fullText.index(after: $0) } ?? fullText.startIndex
+            let line = TranslationPolicy.displayText(strippingSourceTag: String(fullText[start..<end]))
+            if !line.isEmpty {
+                return String(line.suffix(240)).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            guard let newline else { break }
+            end = newline
+        }
+        return ""
     }
 
     private static func endsWithSentencePunctuation(_ text: String) -> Bool {
@@ -112,8 +118,8 @@ final class LiveSTTDisplayStore: ObservableObject {
             nextTag = nil
         }
         if self.text != nextText || self.sourceTag != nextTag {
-            self.text = nextText
-            self.sourceTag = nextTag
+            if self.text != nextText { self.text = nextText }
+            if self.sourceTag != nextTag { self.sourceTag = nextTag }
             self.updatedAt = Date()
         }
     }
@@ -184,11 +190,11 @@ final class LiveSTTDisplayStore: ObservableObject {
             || self.lastCommittedText != nextCommitted
             || self.lastCommittedSourceTag != nextCommittedTag
             || self.recentUtterances != nextRecent {
-            self.text = nextInterimText
-            self.sourceTag = nextInterimTag
-            self.lastCommittedText = nextCommitted
-            self.lastCommittedSourceTag = nextCommittedTag
-            self.recentUtterances = nextRecent
+            if self.text != nextInterimText { self.text = nextInterimText }
+            if self.sourceTag != nextInterimTag { self.sourceTag = nextInterimTag }
+            if self.lastCommittedText != nextCommitted { self.lastCommittedText = nextCommitted }
+            if self.lastCommittedSourceTag != nextCommittedTag { self.lastCommittedSourceTag = nextCommittedTag }
+            if self.recentUtterances != nextRecent { self.recentUtterances = nextRecent }
             self.updatedAt = now
         }
     }

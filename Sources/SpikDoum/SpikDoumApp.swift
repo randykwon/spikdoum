@@ -1698,7 +1698,7 @@ struct CoachView: View {
             let showAll = showHistory || model.recentSeconds == 0
             TimelineView(LiveActivitySchedule(active: model.listening && model.followLive && !showAll)) { timeline in
             let cutoff = activityReference(model, now: timeline.date).addingTimeInterval(-Double(model.recentSeconds))
-            let adviceItems = (model.displayConversation?.advice ?? []).filter { item in showAll || item.date >= cutoff || model.displayConversation.map { ConversationLinks.spans(for: item, in: $0).contains { $0.id == model.selectedLiveBlockID } } == true }
+            let adviceItems = (model.displayConversation?.advice ?? []).filter { item in showAll || item.date >= cutoff || model.selectedLiveBlockID != nil && model.displayConversation.map { ConversationLinks.spans(for: item, in: $0).contains { $0.id == model.selectedLiveBlockID } } == true }
             ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
@@ -1740,7 +1740,7 @@ struct CoachView: View {
                             )
                         }.padding(14).modifier(RecentCardStyle(color: LiveColors.coach, latest: latest))
                         .id(advice.id)
-                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.orange, lineWidth: model.displayConversation.map { ConversationLinks.spans(for: advice, in: $0).contains { $0.id == model.selectedLiveBlockID } } == true ? 3 : 0))
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.orange, lineWidth: model.selectedLiveBlockID != nil && model.displayConversation.map { ConversationLinks.spans(for: advice, in: $0).contains { $0.id == model.selectedLiveBlockID } } == true ? 3 : 0))
                     }
                 }
             }
@@ -1868,7 +1868,9 @@ struct TranslationView: View {
             let showAll = showHistory || model.recentSeconds == 0
             TimelineView(LiveActivitySchedule(active: model.listening && model.followLive && !showAll)) { timeline in
             let cutoff = activityReference(model, now: timeline.date).addingTimeInterval(-Double(model.recentSeconds))
-            let entries = (model.displayConversation?.translations ?? []).filter { item in showAll || (RecentActivity.sourceDate(for: item, spans: model.displayConversation?.transcriptSpans ?? []) ?? .distantPast) >= cutoff || model.displayConversation.map { ConversationLinks.spans(for: item, in: $0).contains { $0.id == model.selectedLiveBlockID } } == true }
+            let entries = model.displayConversation.map {
+                RecentActivity.visibleTranslations(in: $0, cutoff: showAll ? nil : cutoff, selectedID: model.selectedLiveBlockID)
+            } ?? []
             let pinnedEntry: TranslationEntry? = pinLatestSpotlight ? entries.last : nil
             let historyEntries: [TranslationEntry] = pinLatestSpotlight ? Array(entries.dropLast().reversed()) : entries
             VStack(alignment: .leading, spacing: 8) {
@@ -1932,7 +1934,7 @@ struct TranslationView: View {
                                     translationPair(source: entry.source, translated: entry.translated, latest: !pinLatestSpotlight && entry.id == entries.last?.id)
                                 }
                                 .id(entry.id)
-                                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.orange, lineWidth: model.displayConversation.map { ConversationLinks.spans(for: entry, in: $0).contains { $0.id == model.selectedLiveBlockID } } == true ? 3 : 0))
+                                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.orange, lineWidth: model.selectedLiveBlockID != nil && model.displayConversation.map { ConversationLinks.spans(for: entry, in: $0).contains { $0.id == model.selectedLiveBlockID } } == true ? 3 : 0))
                             }
                             if !pinLatestSpotlight {
                                 if model.followLive, let preview = model.translationPreview {

@@ -40,6 +40,29 @@ enum RecentActivity {
         }
         return kept
     }
+    // Each translation used to scan every span and re-validate the whole transcript
+    // prefix even when no row was selected. Walk sorted source ranges once per refresh.
+    static func visibleTranslations(in conversation: Conversation, cutoff: Date?, selectedID: UUID?) -> [TranslationEntry] {
+        let entries = conversation.translations ?? []
+        guard let cutoff else { return entries }
+        let spans = conversation.transcriptSpans ?? []
+        let selected = selectedID.flatMap { id in spans.first { $0.id == id } }
+        var cursor = 0
+        var previousEnd = 0
+        return entries.filter { entry in
+            guard let start = entry.sourceStart, let end = entry.sourceEnd else {
+                return (entry.date ?? .distantPast) >= cutoff
+            }
+            if end < previousEnd { cursor = 0 }
+            previousEnd = end
+            while cursor < spans.count && spans[cursor].start < end { cursor += 1 }
+            let date = cursor > 0 && spans[cursor - 1].end > start ? spans[cursor - 1].date : entry.date
+            if (date ?? .distantPast) >= cutoff { return true }
+            guard let selected, selected.start < end, selected.end > start else { return false }
+            return ConversationLinks.spans(for: entry, in: conversation).contains { $0.id == selected.id }
+        }
+    }
+
     static func sourceDate(for entry: TranslationEntry, spans: [TranscriptSpan]) -> Date? {
         guard let start = entry.sourceStart, let end = entry.sourceEnd else { return entry.date }
         return spans.last { $0.start < end && $0.end > start }?.date ?? entry.date
