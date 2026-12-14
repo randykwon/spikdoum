@@ -266,6 +266,14 @@ final class SlideCueOverlay: ObservableObject {
         return items.firstIndex { !checked.contains($0.id) } ?? 0
     }
 
+    func stepNumber(_ direction: OverlayArrow) {
+        guard placing == nil, dragging == nil, items.indices.contains(current),
+              model == nil || model?.activePresentation.activeCardIndex == currentPage,
+              let next = direction.destination(position: current, count: items.count, page: 0, pages: 1).sentence
+        else { return }
+        select(next)
+    }
+
     func select(_ index: Int) {
         guard items.indices.contains(index) else { return }
         let previousRange = visibleIndices

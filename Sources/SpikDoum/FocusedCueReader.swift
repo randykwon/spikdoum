@@ -9,6 +9,7 @@ struct FocusedCueReader: View {
     @Binding var position: Int
     let nextTitle: String?
     var overlayVisible = false
+    var directVisible = false
     @State private var lines: [Line] = []
 
     struct Line {
@@ -115,7 +116,7 @@ struct FocusedCueReader: View {
         }
         .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(ReadingSpaceShortcut(enabled: !lines.isEmpty, previous: overlayVisible ? nil : { step(-1) }) { step(1) })
+        .background(ReadingSpaceShortcut(enabled: !lines.isEmpty, handlesSpace: !directVisible, previous: overlayVisible ? nil : { step(-1) }) { step(1) })
         .onChange(of: content.blocks, initial: true) { _, blocks in
             lines = Self.sentences(blocks, filter: filter)
             position = min(position, max(0, lines.count - 1))

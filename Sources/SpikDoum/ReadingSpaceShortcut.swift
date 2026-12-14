@@ -4,6 +4,7 @@ import AppKit
 /// Only the conversation window handles plain Space; text input and modal UI keep it.
 struct ReadingSpaceShortcut: NSViewRepresentable {
     var enabled: Bool
+    var handlesSpace = true
     var previous: (() -> Void)? = nil
     var toggle: () -> Void
 
@@ -15,12 +16,14 @@ struct ReadingSpaceShortcut: NSViewRepresentable {
         let view = NSView(frame: .zero)
         context.coordinator.install(on: view)
         context.coordinator.enabled = enabled
+        context.coordinator.handlesSpace = handlesSpace
         context.coordinator.previous = previous
         context.coordinator.toggle = toggle
         return view
     }
     func updateNSView(_ nsView: NSView, context: Context) {
         context.coordinator.enabled = enabled
+        context.coordinator.handlesSpace = handlesSpace
         context.coordinator.previous = previous
         context.coordinator.toggle = toggle
     }
@@ -28,6 +31,7 @@ struct ReadingSpaceShortcut: NSViewRepresentable {
 
     @MainActor final class Coordinator {
         var enabled = false
+        var handlesSpace = true
         var previous: (() -> Void)?
         var toggle: (() -> Void)?
         private weak var view: NSView?
@@ -38,7 +42,7 @@ struct ReadingSpaceShortcut: NSViewRepresentable {
                 guard let self, self.enabled, let window = self.view?.window,
                       (NSApp.keyWindow === window || event.window === window), window.attachedSheet == nil, NSApp.modalWindow == nil else { return event }
                 let back = event.keyCode == 126 && self.previous != nil && event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
-                guard back || ReadingSpaceShortcut.matches(keyCode: event.keyCode, modifiers: event.modifierFlags) else { return event }
+                guard back || (self.handlesSpace && ReadingSpaceShortcut.matches(keyCode: event.keyCode, modifiers: event.modifierFlags)) else { return event }
                 let responder = window.firstResponder
                 if let editor = responder as? NSTextView, editor.isEditable { return event }
                 if let field = responder as? NSTextField, field.isEditable { return event }

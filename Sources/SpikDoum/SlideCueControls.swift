@@ -18,6 +18,18 @@ struct SlideCueControls: View {
         let deckPath: String?
     }
 
+    private var powerPointShow: String? {
+        let ppt = PPTProviderApp.powerPoint
+        if sync.isEnabled, sync.connectedApp == ppt.rawValue {
+            return sync.isSlideShowRunning ? ppt.bundleIdentifier : nil
+        }
+        // Direct presentation can also run without the PowerPoint sync service.
+        guard let id = controller.activeID, let title = controller.windows.first(where: { $0.id == id })?.title.lowercased(),
+              title.contains("slide show") || title.contains("slideshow") || title.contains("슬라이드 쇼")
+        else { return nil }
+        return ppt.bundleIdentifier
+    }
+
     var body: some View {
         let session = model.activePresentation
         let cards = model.presentationRenderCache.cards(for: session.notesMarkdown)
@@ -85,7 +97,7 @@ struct SlideCueControls: View {
                     Button("취소") { controller.redraw() }
                 }
             } else {
-                Text("대본 자동 표시 · 클릭으로 체크 · ⇧ 드래그로 번호 이동")
+                Text("Space 다음 · ⇧Space 이전 · 클릭 체크 · ⇧드래그 이동")
                     .font(.caption).foregroundStyle(.mint)
             }
             HStack {
@@ -130,6 +142,14 @@ struct SlideCueControls: View {
         .background(Color(red: 0.06, green: 0.08, blue: 0.12).opacity(0.97), in: RoundedRectangle(cornerRadius: 14))
         .environment(\.colorScheme, .dark)
         .allowsWindowActivationEvents()
+        .background {
+            if controller.visible && !controller.items.isEmpty && !showAppearance {
+                OverlayArrowKeys(slideShowApp: powerPointShow, keySet: .directSpace) { [weak controller] direction in
+                    controller?.stepNumber(direction)
+                }
+                .allowsHitTesting(false)
+            }
+        }
         .onChange(of: badgeTransparency, initial: true) { _, value in
             controller.applyBadgeTransparency(value)
         }

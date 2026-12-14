@@ -225,3 +225,35 @@ import Testing
     #expect(SlideCueAppearance.opacity(100) == 0)
     #expect(SlideCueAppearance.opacity(73) == 0.27)
 }
+
+@MainActor
+@Test func directSpaceMovesOneNumberAndPreservesChecks() {
+    let keys = OverlayKeySet.directSpace
+    #expect(keys.signature != OverlayKeySet.arrows.signature)
+    #expect(keys.direction(code: 49, flags: []) == .right)
+    #expect(keys.direction(code: 49, flags: [.shift, .capsLock]) == .left)
+    #expect(keys.direction(code: 49, flags: [.command]) == nil)
+    #expect(keys.direction(code: 49, flags: [.option, .shift]) == nil)
+    #expect(keys.direction(code: 123, flags: []) == nil)
+    #expect(OverlayKeySet.arrows.direction(code: 49, flags: []) == nil)
+    let positions = CueReadingPositions()
+    let session = UUID()
+    let direct = SlideCueOverlay()
+    let floating = positions.binding(session: session, card: "card", filter: .all)
+    let items = (1...6).map { SlideCueItem(id: String($0), text: String($0), hint: nil) }
+    direct.connect(items: items, positions: positions, session: session, card: "card", filter: .all)
+    direct.stepNumber(.left)
+    #expect(direct.current == 0)
+    for index in 1...5 {
+        direct.stepNumber(.right)
+        #expect(direct.current == index)
+        #expect(floating.wrappedValue == index)
+    }
+    direct.stepNumber(.right)
+    #expect(direct.current == 5)
+    direct.stepNumber(.left)
+    #expect(direct.current == 4)
+    #expect(floating.wrappedValue == 4)
+    #expect(direct.checked.isEmpty)
+    direct.close()
+}

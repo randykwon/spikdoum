@@ -16,18 +16,45 @@ enum OverlayArrow: UInt32, CaseIterable {
     }
 }
 
-private let overlaySignature: OSType = 0x53444355
+enum OverlayKeySet {
+    case arrows, directSpace
 
-// Only reserve the four unmodified keys while the linked slide show is frontmost.
+    // Both overlays may be open, so their Carbon handlers must ignore each other's IDs.
+    var signature: OSType { self == .arrows ? 0x53444355 : 0x53444353 }
+
+    var bindings: [(direction: OverlayArrow, code: UInt32, modifiers: UInt32)] {
+        switch self {
+        case .arrows: return OverlayArrow.allCases.map { ($0, $0.rawValue, 0) }
+        case .directSpace: return [(.right, UInt32(kVK_Space), 0), (.left, UInt32(kVK_Space), UInt32(shiftKey))]
+        }
+    }
+
+    func direction(code: UInt16, flags: NSEvent.ModifierFlags) -> OverlayArrow? {
+        switch self {
+        case .arrows:
+            guard flags.intersection([.command, .control, .option, .shift]).isEmpty else { return nil }
+            return OverlayArrow(rawValue: UInt32(code))
+        case .directSpace:
+            guard code == kVK_Space else { return nil }
+            let modifiers = flags.intersection(.deviceIndependentFlagsMask).subtracting(.capsLock)
+            if modifiers.isEmpty { return .right }
+            return modifiers == .shift ? .left : nil
+        }
+    }
+}
+
+// Only reserve keys while the slide show is frontmost.
 // Local events stay with text editors, sheets and the reference search window.
 struct OverlayArrowKeys: NSViewRepresentable {
     let slideShowApp: String?
+    var keySet: OverlayKeySet = .arrows
     let move: (OverlayArrow) -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeCoordinator() -> Coordinator { Coordinator(keySet: keySet) }
     func makeNSView(context: Context) -> NSView {
-        context.coordinator.install()
-        return NSView()
+        let view = NSView()
+        context.coordinator.install(on: view)
+        return view
     }
     func updateNSView(_ view: NSView, context: Context) {
         context.coordinator.move = move
@@ -44,12 +71,18 @@ struct OverlayArrowKeys: NSViewRepresentable {
         private var keys: [EventHotKeyRef] = []
         private var held = Set<OverlayArrow>()
 
-        func install() {
+        let keySet: OverlayKeySet
+        private weak var host: NSView?
+
+        init(keySet: OverlayKeySet) { self.keySet = keySet }
+
+        func install(on view: NSView) {
+            host = view
             local = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 guard let self, let window = event.window ?? NSApp.keyWindow,
-                      !(window is NSPanel), NSApp.modalWindow == nil, window.attachedSheet == nil,
-                      event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
-                      let arrow = OverlayArrow(rawValue: UInt32(event.keyCode)) else { return event }
+                      !(window is NSPanel) || (self.keySet == .directSpace && window === self.host?.window),
+                      NSApp.modalWindow == nil, window.attachedSheet == nil,
+                      let arrow = self.keySet.direction(code: event.keyCode, flags: event.modifierFlags) else { return event }
                 let responder = window.firstResponder
                 if let editor = responder as? NSTextView, editor.isEditable { return event }
                 if let field = responder as? NSTextField, field.isEditable { return event }
@@ -71,30 +104,32 @@ struct OverlayArrowKeys: NSViewRepresentable {
                 var key = EventHotKeyID()
                 guard GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
                                         nil, MemoryLayout<EventHotKeyID>.size, nil, &key) == noErr,
-                      key.signature == overlaySignature, let arrow = OverlayArrow(rawValue: key.id)
+                      let arrow = OverlayArrow(rawValue: key.id)
                 else { return OSStatus(eventNotHandledErr) }
                 let pressed = GetEventKind(event) == UInt32(kEventHotKeyPressed)
-                MainActor.assumeIsolated {
+                return MainActor.assumeIsolated {
                     let owner = Unmanaged<Coordinator>.fromOpaque(data).takeUnretainedValue()
+                    guard key.signature == owner.keySet.signature else { return OSStatus(eventNotHandledErr) }
                     if !pressed { owner.held.remove(arrow) }
                     else if !owner.keys.isEmpty && owner.held.insert(arrow).inserted { owner.move?(arrow) }
+                    return noErr
                 }
-                return noErr
             }, 2, &events, Unmanaged.passUnretained(self).toOpaque(), &handler)
         }
 
         @objc func refresh() {
             let active = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
             guard let slideShowApp, active == slideShowApp, handler != nil,
-                  !(NSApp.keyWindow is NSPanel), NSApp.modalWindow == nil else {
+                  !(NSApp.keyWindow is NSPanel) || (keySet == .directSpace && NSApp.keyWindow === host?.window),
+                  NSApp.modalWindow == nil else {
                 releaseKeys()
                 return
             }
             guard keys.isEmpty else { return }
-            for arrow in OverlayArrow.allCases {
-                let id = EventHotKeyID(signature: overlaySignature, id: arrow.rawValue)
+            for binding in keySet.bindings {
+                let id = EventHotKeyID(signature: keySet.signature, id: binding.direction.rawValue)
                 var key: EventHotKeyRef?
-                guard RegisterEventHotKey(arrow.rawValue, 0, id, GetApplicationEventTarget(), 0, &key) == noErr,
+                guard RegisterEventHotKey(binding.code, binding.modifiers, id, GetApplicationEventTarget(), 0, &key) == noErr,
                       let key else { releaseKeys(); return }
                 keys.append(key)
             }

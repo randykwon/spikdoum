@@ -1644,7 +1644,8 @@ struct PresentationWorkspaceView: View {
                             let nextTitle: String? = cards.indices.contains(activeIndex + 1) ? cards[activeIndex + 1].title : nil
                             FocusedCueReader(content: formatted, filter: spokenFilter, coverage: coverage,
                                              fontSize: CGFloat(session.cueCardFontSize),
-                                             position: progress, nextTitle: nextTitle, overlayVisible: cueOverlay.visible)
+                                             position: progress, nextTitle: nextTitle, overlayVisible: cueOverlay.visible,
+                                             directVisible: directCues.visible && !directCues.items.isEmpty)
                                 .id(key)
                         } else {
                     // Scrollable Card Body with Comfortable Measure (clean card-unit coverage without per-line noise)
