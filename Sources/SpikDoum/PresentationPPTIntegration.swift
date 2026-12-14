@@ -754,6 +754,7 @@ final class PPTSlideSyncMonitor: ObservableObject {
     var onSlideChange: ((Int) -> Void)?
     var onDeckSnapshot: ((PPTSlideSnapshot, Bool, Bool) -> Void)?
     private var pollTask: Task<Void, Never>?
+    private var commandRevision = 0
     private var lastDeckSignature: String? = nil
     private var wasSlideShowRunning = false
 
@@ -789,17 +790,22 @@ final class PPTSlideSyncMonitor: ObservableObject {
 
     /// Performs a single lightweight status refresh (without forcing continuous polling).
     func refreshNow() {
+        guard !isSendingCommand else { return }
+        let revision = commandRevision
         Task { [weak self] in
             let snapshot = await Self.queryActiveSnapshot()
-            guard let self else { return }
+            guard let self, revision == self.commandRevision, !self.isSendingCommand else { return }
             self.applySnapshot(snapshot, notifySlideChange: self.isEnabled)
         }
     }
 
     /// Queries the active PowerPoint/Keynote snapshot synchronously from an async context.
     func fetchCurrentSnapshot() async -> PPTSlideSnapshot? {
+        let revision = commandRevision
         let snapshot = await Self.queryActiveSnapshot()
-        applySnapshot(snapshot, notifySlideChange: isEnabled)
+        if revision == commandRevision && !isSendingCommand {
+            applySnapshot(snapshot, notifySlideChange: isEnabled)
+        }
         return snapshot
     }
 
@@ -807,6 +813,7 @@ final class PPTSlideSyncMonitor: ObservableObject {
     /// and immediately reflects the updated slide state.
     func perform(_ action: PPTControlAction) {
         guard !isSendingCommand else { return }
+        commandRevision += 1
         isSendingCommand = true
         lastControlError = nil
         Task { [weak self] in
@@ -815,15 +822,25 @@ final class PPTSlideSyncMonitor: ObservableObject {
             self.isSendingCommand = false
             switch outcome {
             case .success(let snapshot):
-                self.lastControlError = nil
-                self.applySnapshot(snapshot, notifySlideChange: true)
+                if case .goToSlide(let requested) = action {
+                    guard let snapshot else {
+                        self.lastControlError = "이동한 페이지를 확인하지 못했습니다. PPT 연결을 확인하세요."
+                        return
+                    }
+                    self.applySnapshot(snapshot, notifySlideChange: true, forceSlideChange: true)
+                    if snapshot.currentSlide != requested {
+                        self.lastControlError = "요청한 \(requested)페이지 대신 PPT가 \(snapshot.currentSlide)페이지에 있습니다."
+                    }
+                } else {
+                    self.applySnapshot(snapshot, notifySlideChange: true)
+                }
             case .failure(let error):
                 self.lastControlError = error.localizedDescription
             }
         }
     }
 
-    private func applySnapshot(_ snapshot: PPTSlideSnapshot?, notifySlideChange: Bool) {
+    private func applySnapshot(_ snapshot: PPTSlideSnapshot?, notifySlideChange: Bool, forceSlideChange: Bool = false) {
         if let snapshot {
             let deckKey = "\(snapshot.appName)|\(snapshot.presentationPath.isEmpty ? snapshot.presentationName : snapshot.presentationPath)|\(snapshot.totalSlides)"
             let deckChanged = (lastDeckSignature != deckKey) && (!snapshot.presentationName.isEmpty || snapshot.totalSlides > 0)
@@ -846,11 +863,10 @@ final class PPTSlideSyncMonitor: ObservableObject {
             if pointerVisible != snapshot.pointerVisible { pointerVisible = snapshot.pointerVisible }
             if screenMode != snapshot.screenMode { screenMode = snapshot.screenMode }
             if statusLabel != nextStatusLabel { statusLabel = nextStatusLabel }
-            if currentSlideNumber != snapshot.currentSlide {
-                currentSlideNumber = snapshot.currentSlide
-                if notifySlideChange {
-                    onSlideChange?(snapshot.currentSlide)
-                }
+            let changed = currentSlideNumber != snapshot.currentSlide
+            if changed { currentSlideNumber = snapshot.currentSlide }
+            if notifySlideChange && (changed || forceSlideChange) {
+                onSlideChange?(snapshot.currentSlide)
             }
             if deckChanged || becameSlideShow {
                 onDeckSnapshot?(snapshot, becameSlideShow, deckChanged)
@@ -875,9 +891,14 @@ final class PPTSlideSyncMonitor: ObservableObject {
         pollTask?.cancel()
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
-                let snapshot = await Self.queryActiveSnapshot()
-                guard !Task.isCancelled, let self, self.isEnabled else { return }
-                self.applySnapshot(snapshot, notifySlideChange: true)
+                guard let revision = self?.commandRevision else { return }
+                if self?.isSendingCommand == false {
+                    let snapshot = await Self.queryActiveSnapshot()
+                    guard !Task.isCancelled, let self, self.isEnabled else { return }
+                    if revision == self.commandRevision && !self.isSendingCommand {
+                        self.applySnapshot(snapshot, notifySlideChange: true)
+                    }
+                }
                 try? await Task.sleep(for: .milliseconds(1200))
             }
         }
@@ -1221,21 +1242,35 @@ final class PPTSlideSyncMonitor: ObservableObject {
                 if targetIdx < 1 then set targetIdx to 1
                 if (count of slide show windows) > 0 then
                     set ssv to slide show view of slide show window 1
-                    set curIdx to 1
-                    try
-                        set curIdx to slide index of slide of ssv
-                    end try
                     if targetIdx = 1 then
                         go to first slide ssv
                     else if targetIdx = totalCnt then
                         go to last slide ssv
-                    else if targetIdx > curIdx then
-                        repeat (targetIdx - curIdx) times
-                            go to next slide ssv
-                        end repeat
-                    else if targetIdx < curIdx then
-                        repeat (curIdx - targetIdx) times
-                            go to previous slide ssv
+                    else
+                        set curIdx to slide index of slide of ssv
+                        set forwardMove to targetIdx > curIdx
+                        set stalls to 0
+                        repeat (totalCnt + 12) times
+                            if curIdx = targetIdx then exit repeat
+                            if forwardMove then
+                                if curIdx > targetIdx then exit repeat
+                                go to next slide ssv
+                            else
+                                if curIdx < targetIdx then exit repeat
+                                go to previous slide ssv
+                            end if
+                            set newIdx to slide index of slide of ssv
+                            if newIdx = curIdx then
+                                delay 0.08
+                                set newIdx to slide index of slide of ssv
+                            end if
+                            if newIdx = curIdx then
+                                set stalls to stalls + 1
+                                if stalls ≥ 6 then exit repeat
+                            else
+                                set stalls to 0
+                            end if
+                            set curIdx to newIdx
                         end repeat
                     end if
                 else if (count of document windows) > 0 then

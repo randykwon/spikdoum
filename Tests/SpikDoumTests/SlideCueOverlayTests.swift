@@ -328,3 +328,16 @@ import Testing
     subscription.cancel()
     direct.close()
 }
+
+@Test func directPresentationPageDestinations() {
+    #expect(SlidePageMove.first.destination(from: 8, count: 9) == 0)
+    #expect(SlidePageMove.next.destination(from: 0, count: 9) == 1)
+    #expect(SlidePageMove.previous.destination(from: 1, count: 9) == 0)
+    #expect(SlidePageMove.middle.destination(from: 0, count: 9) == 4)
+    #expect(SlidePageMove.middle.destination(from: 0, count: 10) == 4)
+    #expect(SlidePageMove.last.destination(from: 1, count: 9) == 8)
+    #expect(SlidePageMove.previous.destination(from: 0, count: 9) == nil)
+    #expect(SlidePageMove.next.destination(from: 8, count: 9) == nil)
+    #expect(SlidePageMove.middle.destination(from: 0, count: 1) == nil)
+    #expect(SlidePageMove.next.destination(from: 0, count: 0) == nil)
+}

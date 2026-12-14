@@ -1,5 +1,22 @@
 import SwiftUI
 
+enum SlidePageMove {
+    case first, previous, middle, next, last
+
+    func destination(from index: Int, count: Int) -> Int? {
+        guard (0..<count).contains(index) else { return nil }
+        let target: Int
+        switch self {
+        case .first: target = 0
+        case .previous: target = index - 1
+        case .middle: target = (count - 1) / 2
+        case .next: target = index + 1
+        case .last: target = count - 1
+        }
+        return target != index && (0..<count).contains(target) ? target : nil
+    }
+}
+
 struct SlideCueControls: View {
     @ObservedObject var controller: SlideCueOverlay
     let positions: CueReadingPositions
@@ -10,7 +27,6 @@ struct SlideCueControls: View {
     @AppStorage(SlideCueAppearance.badgeKey) private var badgeTransparency = SlideCueAppearance.badgeDefault
     @State private var showAppearance = false
     @State private var confirmingReset = false
-    @State private var warnBeforeNext = false
 
     private struct Page: Equatable {
         let card: PresentationCueCard?
@@ -81,15 +97,21 @@ struct SlideCueControls: View {
                 Button("다시 인식", systemImage: "arrow.clockwise") { controller.reload() }
             }
             .controlSize(.small)
-            Text(controller.status).font(.caption).foregroundStyle(.secondary)
-            if warnBeforeNext && count < controller.items.count {
-                HStack {
-                    Text("미완료 \(controller.items.count - count)개").foregroundStyle(.orange)
-                    Spacer()
-                    Button("계속 발표") { warnBeforeNext = false }
-                    Button("넘기기") { warnBeforeNext = false; go(index + 1) }
+            HStack {
+                Text(controller.status).lineLimit(1).help(controller.status)
+                Spacer(minLength: 2)
+                if sync.isSendingCommand {
+                    ProgressView().controlSize(.small)
+                } else if !sync.isEnabled || !sync.autoSyncCueCardsToPPT || sync.connectedApp == nil {
+                    Text("큐카드만 이동").foregroundStyle(.orange).fixedSize()
                 }
-                .controlSize(.small)
+            }
+            .font(.caption).foregroundStyle(.secondary)
+            if let error = sync.lastControlError {
+                Button { sync.lastControlError = nil } label: {
+                    Label(error, systemImage: "xmark.circle").lineLimit(2)
+                }
+                .buttonStyle(.plain).font(.caption).foregroundStyle(.orange).help(error)
             }
             if let placing = controller.placing {
                 HStack {
@@ -122,20 +144,20 @@ struct SlideCueControls: View {
                     .onChange(of: page) { _, _ in proxy.scrollTo(controller.current, anchor: .top) }
                 }
             }
-            HStack(spacing: 5) {
-                Button("이전", systemImage: "chevron.left") { go(index - 1) }
-                    .labelStyle(.iconOnly).help("이전 페이지")
-                    .disabled(index == 0 || sync.isSendingCommand)
-                Text("\(cards.isEmpty ? 0 : index + 1)/\(cards.count)").monospacedDigit()
-                Button("다음", systemImage: "chevron.right") {
-                    if count < controller.items.count { warnBeforeNext = true }
-                    else { go(index + 1) }
-                }
-                    .labelStyle(.iconOnly).help("다음 페이지")
-                    .disabled(index + 1 >= cards.count || sync.isSendingCommand)
-                Spacer()
-                Button("이 페이지 리셋") {
-                    warnBeforeNext = false
+            HStack(spacing: 6) {
+                pageButton("‹ 이전 페이지", .previous, index, cards.count)
+                Spacer(minLength: 0)
+                Text("\(cards.isEmpty ? 0 : index + 1) / \(cards.count)").monospacedDigit().bold()
+                Spacer(minLength: 0)
+                pageButton("다음 페이지 ›", .next, index, cards.count)
+                    .buttonStyle(.borderedProminent)
+            }
+            HStack(spacing: 4) {
+                pageButton("처음", .first, index, cards.count)
+                pageButton("중간", .middle, index, cards.count)
+                pageButton("끝", .last, index, cards.count)
+                Spacer(minLength: 0)
+                Button("현재 리셋") {
                     controller.resetPage(model: model, positions: positions)
                 }
                 .disabled(cards.isEmpty)
@@ -152,7 +174,6 @@ struct SlideCueControls: View {
                                 Button("취소") { confirmingReset = false }
                                 Button("모두 리셋", role: .destructive) {
                                     confirmingReset = false
-                                    warnBeforeNext = false
                                     controller.resetAll(model: model, positions: positions)
                                 }
                             }
@@ -162,6 +183,7 @@ struct SlideCueControls: View {
                     }
             }
             .controlSize(.small)
+            .buttonStyle(.bordered)
             Text("전체 화면 공유 시 표시될 수 있습니다. PPT 창만 공유하세요.")
                 .font(.caption2).foregroundStyle(.secondary)
         }
@@ -183,7 +205,6 @@ struct SlideCueControls: View {
         }
         .onChange(of: page, initial: true) { _, newPage in
             confirmingReset = false
-            warnBeforeNext = false
             guard let card = newPage.card else { controller.load(page: 0, items: [], positions: positions); return }
             let content = model.presentationRenderCache.formattedCard(for: card, in: session.notesMarkdown)
             var filter = CueCardLanguageFilter(rawValue: newPage.language) ?? .all
@@ -194,12 +215,19 @@ struct SlideCueControls: View {
         }
     }
 
-    private func go(_ index: Int) {
-        if sync.isEnabled && sync.autoSyncCueCardsToPPT && sync.connectedApp != nil {
-            sync.perform(.goToSlide(index + 1))
-        } else {
-            model.updatePresentation { $0.activeCardIndex = index }
+    private func pageButton(_ title: String, _ move: SlidePageMove, _ index: Int, _ count: Int) -> some View {
+        let target = move.destination(from: index, count: count)
+        let linked = sync.isEnabled && sync.autoSyncCueCardsToPPT && sync.connectedApp != nil
+        return Button(title) {
+            guard let target else { return }
+            if linked {
+                sync.perform(.goToSlide(target + 1))
+            } else {
+                model.updatePresentation { $0.activeCardIndex = target }
+            }
         }
+        .disabled(target == nil || (linked && sync.isSendingCommand))
+        .help(target.map { "\(linked ? "PPT와 큐카드" : "큐카드만") \($0 + 1)페이지로 이동" } ?? title)
     }
 
     private func row(_ index: Int, _ item: SlideCueItem) -> some View {
