@@ -43,7 +43,7 @@ extension AppModel {
     func receiveDuplex(source: String, text: String, prefix: String) {
         stableCloudTranscript = nil
         let merged = duplex.update(source: source, text: text)
-        if let index = conversations.firstIndex(where: { $0.id == selectedID }) { conversations[index].turns = nil }
+        if let index = conversations.firstIndex(where: { $0.id == selectedID }), conversations[index].turns != nil { conversations[index].turns = nil }
         updateText([prefix, merged].filter { !$0.isEmpty }.joined(separator: "\n"), handleInterviewSpan: false)
         if perspective == .interview, let part = duplex.latestPart(for: source) {
             handleInterviewCommittedUtterance(
@@ -54,7 +54,8 @@ extension AppModel {
                 at: Date()
             )
         }
-        sttStatus = systemAudioOnly ? "Mac 재생음 STT 수신 중" : "마이크 + Mac 재생음 수신 중"
+        let status = systemAudioOnly ? "Mac 재생음 STT 수신 중" : "마이크 + Mac 재생음 수신 중"
+        if sttStatus != status { sttStatus = status }
     }
     func pauseListening() {
         guard !finishingCapture else { return }
@@ -103,7 +104,19 @@ extension AppModel {
         duplex = DuplexTranscript()
         let previousTurns = current?.turns ?? []
         let speakerOffset = previousTurns.compactMap(\.speaker).max() ?? 0
-        defer { starting = false }
+        defer {
+            starting = false
+            // A settings change during startup must run after the starting guard clears.
+            if listening && pendingLiveCaptureRestart && !restartingForSettingsChange {
+                let notice = pendingLiveCaptureRestartNotice
+                pendingLiveCaptureRestart = false
+                pendingLiveCaptureRestartNotice = nil
+                scheduleLiveCaptureRestart(notice: notice, immediate: true)
+            }
+        }
+        func checkRun() throws {
+            guard captureRun == run, selectedID == id, !Task.isCancelled else { throw CancellationError() }
+        }
         do {
             // Parakeet TDT v3 supports English and 24 European languages.
             // If Korean/Japanese/Chinese is selected, fall back cleanly to Whisper (if installed) or Apple STT.
@@ -123,6 +136,7 @@ extension AppModel {
             if effectiveSTT == .managed || settings.translation == .managed { sttStatus = "자체 모델 서버 준비 중…" }
             if effectiveSTT == .managed { try await managedModels.ensureReady(.stt) }
             if settings.translation == .managed { try await managedModels.ensureReady(.translation) }
+            try checkRun()
             // Warm up dedicated local LLM asynchronously in the background so listening starts with zero added delay.
             if !simpleFastMode && (settings.effectiveLLM(for: .coach) == .managed || settings.effectiveLLM(for: .summary) == .managed || settings.effectiveLLM(for: .keywords) == .managed) {
                 Task { [weak self] in
@@ -148,12 +162,13 @@ extension AppModel {
             let micMeter = micLevelMonitor
             let micMeterThrottle = MicTapHealthTracker()
             micMeter.level = 0
-            let micAudioSink: ((AVAudioPCMBuffer) -> Void)? = { buffer in
+            let micAudioSink: ((AVAudioPCMBuffer) -> Void)? = { [weak self] buffer in
                 if shouldRecord { recorder.append(buffer, source: .mic) }
                 qRecorder.append(buffer, source: .mic)
                 if micMeterThrottle.shouldPushMeter(minInterval: 0.08) {
                     let level = AudioBufferUtilities.meterLevel(fromRMS: AudioBufferUtilities.rms(of: buffer))
-                    Task { @MainActor in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.captureRun == run, !self.micMuted, micMeter.level != level else { return }
                         micMeter.level = level
                     }
                 }
@@ -244,7 +259,7 @@ extension AppModel {
                             }
                             self.syncInterviewDiarizedSpeaker(at: index)
                         }
-                        self.sttStatus = "클라우드 STT 수신 중"
+                        if self.sttStatus != "클라우드 STT 수신 중" { self.sttStatus = "클라우드 STT 수신 중" }
                     }, onError: { [weak self] error in
                         guard let self, self.captureRun == run else { return }
                         self.handleCaptureFailure(error)
@@ -286,10 +301,11 @@ extension AppModel {
                     }, onAudioBuffer: micAudioSink)
                 }
             }
+            try checkRun()
             if includeSystemAudio || systemAudioOnly {
                 systemAudio.onLevel = { [weak self] level in Task { @MainActor in
                     guard let self, self.captureRun == run else { return }
-                    self.audioLevelMonitor.level = level
+                    if self.audioLevelMonitor.level != level { self.audioLevelMonitor.level = level }
                 } }
                 if effectiveSTT == .parakeet {
                     try await parakeetSystem.start(
@@ -348,6 +364,7 @@ extension AppModel {
                         self.stop(); self.message = error
                     })
                 }
+                try checkRun()
                 let useParakeetSystemSTT = effectiveSTT == .parakeet
                 let useManagedSystemSTT = effectiveSTT == .managed
                 let parakeetSystemCapture = parakeetSystem
@@ -380,6 +397,7 @@ extension AppModel {
                     message = "내 마이크는 계속 듣습니다. \(permissionMessage)"
                 }
             }
+            try checkRun()
             sttStatus = effectiveSTT == .parakeet ? "Parakeet ANE 연결됨 · 초저지연 대기" : effectiveSTT == .managed ? "자체 STT 연결됨 · 실시간 스트리밍 대기" : systemAudioOnly ? "Mac 소리 전용 · 영어/선택 언어 인식 대기" : effectiveSTT == .deepgram ? "클라우드 연결됨 · 음성 대기" : "마이크 연결됨 · 음성 대기"
             applyMicMuteState()
             if micMuted && !systemAudioOnly {
@@ -387,12 +405,9 @@ extension AppModel {
             }
             listeningStartedAt = Date()
             listening = true
-            if pendingLiveCaptureRestart && !restartingForSettingsChange {
-                let queuedNotice = pendingLiveCaptureRestartNotice
-                pendingLiveCaptureRestart = false
-                pendingLiveCaptureRestartNotice = nil
-                scheduleLiveCaptureRestart(notice: queuedNotice, immediate: true)
-            }
+            // Subsequent STT changes, silence deadlines, completions and retries
+            // schedule their own translation. No full history scan on idle timer ticks.
+            scheduleTranslation()
             summaryTask = Task { [weak self] in
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(12))
@@ -407,7 +422,6 @@ extension AppModel {
                     let tickSeconds: Double = (self?.simpleFastMode ?? false) ? 0.9 : 2.0
                     try? await Task.sleep(for: .milliseconds(Int(tickSeconds * 1000)))
                     guard !Task.isCancelled, let self else { return }
-                    self.translateLatest(automatic: true)
                     if !self.simpleFastMode && !self.shouldSuppressBackgroundLLMForPresentation && (self.autoAdvice || self.showTranslationKeywords) {
                         await self.refreshAssistance()
                     }
@@ -419,6 +433,8 @@ extension AppModel {
             managedMic.stop(); managedSystem.stop(); systemAudio.stop(); systemSpeech.stop(); capture.stop(); cloudCapture.stop()
             audioLevelMonitor.level = 0
             micLevelMonitor.level = 0
+            guard captureRun == run, !(error is CancellationError) else { return }
+            captureRun = UUID()
             sttStatus = "시작 실패"; message = error.localizedDescription
             UserDefaults.standard.set(error.localizedDescription, forKey: "systemAudioDiagnosticError")
         }

@@ -746,11 +746,10 @@ final class AppModel: ObservableObject {
         if detectedSTTLanguage?.code != result.language.code {
             detectedSTTLanguage = result.language
         }
-        detectedLanguageConfidence = result.confidence
-        recentDetectedLanguages.removeAll { $0.code == result.language.code }
-        recentDetectedLanguages.insert(result.language, at: 0)
-        if recentDetectedLanguages.count > 5 {
-            recentDetectedLanguages = Array(recentDetectedLanguages.prefix(5))
+        if detectedLanguageConfidence != result.confidence { detectedLanguageConfidence = result.confidence }
+        if recentDetectedLanguages.first?.code != result.language.code {
+            let others = recentDetectedLanguages.filter { $0.code != result.language.code }
+            recentDetectedLanguages = [result.language] + others.prefix(4)
         }
     }
 
@@ -1318,9 +1317,11 @@ final class AppModel: ObservableObject {
                 recordDetectedLanguage(detected)
             }
         }
-        conversations[index].transcriptSpans = RecentActivity.update(old: previous, new: text,
-                                                                      spans: conversations[index].transcriptSpans ?? [], at: Date())
-        conversations[index].transcript = text
+        var updated = conversations[index]
+        updated.transcriptSpans = RecentActivity.update(old: previous, new: text, spans: updated.transcriptSpans ?? [], at: Date())
+        updated.transcript = text
+        if updated.title == "새 대화", text.prefix(6).count > 5 { updated.title = String(text.prefix(24)) }
+        conversations[index] = updated
         if conversations[index].presentation != nil {
             syncPresentationChecklist(with: text, at: index)
         }
@@ -1331,7 +1332,6 @@ final class AppModel: ObservableObject {
             detectAndAutoCaptureQuestion(at: index)
         }
         if followLive, let selectedLiveBlockID, !(conversations[index].transcriptSpans ?? []).contains(where: { $0.id == selectedLiveBlockID }) { self.selectedLiveBlockID = nil }
-        if conversations[index].title == "새 대화", text.count > 5 { conversations[index].title = String(text.prefix(24)) }
         scheduleSave()
         scheduleTranslation()
         if !simpleFastMode && !shouldSuppressBackgroundLLMForPresentation {

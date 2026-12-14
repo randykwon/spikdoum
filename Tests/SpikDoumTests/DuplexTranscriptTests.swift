@@ -12,3 +12,16 @@ import Testing
     #expect(corrected.contains("how are you?"))
     #expect(!corrected.contains("[Mac 재생음] Hi\n[Mac 재생음] Hi"))
 }
+
+@Test func duplexAppendKeepsSourceOffsetsAcrossCorrectionsAndComposedCharacters() {
+    var state = DuplexTranscript()
+    _ = state.update(source: "mic", text: "가")
+    _ = state.update(source: "mac", text: "Hello")
+    #expect(state.update(source: "mic", text: "가나다") == "[mic] 가\n[mac] Hello\n[mic] 나다")
+    #expect(state.latestPart(for: "mic")?.start == 1)
+    #expect(state.update(source: "mic", text: "가나") == "[mic] 가\n[mac] Hello\n[mic] 나")
+    #expect(state.update(source: "mic", text: "가나다") == "[mic] 가\n[mac] Hello\n[mic] 나다")
+    #expect(state.update(source: "mac", text: "") == "[mic] 가\n[mic] 나다")
+    _ = state.update(source: "mac", text: "e")
+    #expect(state.update(source: "mac", text: "e\u{301}").hasSuffix("[mac] é"))
+}

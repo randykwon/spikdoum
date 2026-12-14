@@ -12,6 +12,32 @@ struct ConversationBlock: Identifiable {
     var advice: [Advice] = []
 }
 
+/// Only retain one conversation's derived rows. Live partials, meter changes and
+/// the timeline clock do not change the source material for these rows.
+@MainActor
+final class ConversationBlockCache {
+    private struct Key: Equatable {
+        let id: UUID
+        let transcript: String
+        let spans: [TranscriptSpan]?
+        let translations: [TranslationEntry]?
+        let advice: [Advice]
+    }
+    private var key: Key?
+    private var rows: [ConversationBlock] = []
+
+    func blocks(for conversation: Conversation) -> [ConversationBlock] {
+        let input = Key(id: conversation.id, transcript: conversation.transcript,
+                        spans: conversation.transcriptSpans, translations: conversation.translations,
+                        advice: conversation.advice)
+        if key != input {
+            rows = ConversationBlocks.make(conversation)
+            key = input
+        }
+        return rows
+    }
+}
+
 enum ConversationBlocks {
     /// Keep the latest complete pair visible while newer speech is still being recognized.
     static func pinned(_ blocks: [ConversationBlock], count: Int, preferTranslation: Bool) -> [ConversationBlock] {
@@ -38,9 +64,20 @@ enum ConversationBlocks {
         let spans = conversation.transcriptSpans ?? []
         var blocks: [ConversationBlock] = []
         var cursor = translations.first?.sourceStart ?? 0
+        var firstSpan = 0
         for entry in translations {
             guard let end = entry.sourceEnd else { continue }
-            let linked = captionLimit != nil ? [] : spans.filter { $0.start < end && $0.end > cursor }
+            var linked: [TranscriptSpan] = []
+            if captionLimit == nil {
+                // Both lists use ascending transcript offsets. A single span may
+                // cover multiple translations, so advance only past finished spans.
+                while firstSpan < spans.count && spans[firstSpan].end <= cursor { firstSpan += 1 }
+                var i = firstSpan
+                while i < spans.count && spans[i].start < end {
+                    linked.append(spans[i])
+                    i += 1
+                }
+            }
             blocks.append(ConversationBlock(id: "translation:\(entry.id)", ordinal: blocks.count + 1, start: cursor, end: end,
                                            text: entry.source, date: linked.last?.date,
                                            spans: linked, translation: entry))
@@ -58,7 +95,7 @@ enum ConversationBlocks {
             stringCursor = end
             return String(transcript[s..<e])
         }
-        for span in spans where span.end > cursor {
+        for span in spans.dropFirst(firstSpan) where span.end > cursor {
             if span.start > cursor {
                 blocks.append(ConversationBlock(id: "gap:\(cursor)", ordinal: blocks.count + 1, start: cursor, end: span.start,
                                                text: slice(from: cursor, to: span.start), date: nil, spans: []))

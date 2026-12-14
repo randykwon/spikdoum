@@ -187,6 +187,7 @@ struct LinkedConversationView: View {
     @AppStorage("showPinnedRecentCardV1") private var showPinnedRecentCard = true
     @AppStorage("pinnedLiveStageHeightV2") private var pinnedStageHeight: Double = 305
     @AppStorage("linkedControlHeaderCollapsedV1") private var controlHeaderCollapsed = false
+    @State private var blockCache = ConversationBlockCache()
     @State private var stageDragStartHeight: Double? = nil
     @State private var showHistory = false
     @State private var showingAppearance = false
@@ -587,10 +588,11 @@ struct LinkedConversationView: View {
         return TimelineView(LiveActivitySchedule(active: model.listening && model.followLive && !showAll)) { timeline in
             if let conversation = model.displayConversation {
                 let cutoff = activityReference(model, now: timeline.date).addingTimeInterval(-Double(model.recentSeconds))
-                let allBlocks = ConversationBlocks.make(conversation)
+                let allBlocks = blockCache.blocks(for: conversation)
                 let trimmedQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+                let selectedID = model.selectedLiveBlockID
                 let filteredBlocks = allBlocks.filter { block in
-                    let inRange = showAll || (block.date.map { $0 >= cutoff } ?? true) || block.spans.contains { $0.id == model.selectedLiveBlockID }
+                    let inRange = showAll || (block.date.map { $0 >= cutoff } ?? true) || (selectedID != nil && block.spans.contains { $0.id == selectedID })
                     guard inRange else { return false }
                     if speakerFilter != .all {
                         let tag = TranslationPolicy.sourceTag(of: block.text)

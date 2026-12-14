@@ -1,6 +1,6 @@
 import Foundation
 
-struct Advice: Codable, Identifiable {
+struct Advice: Codable, Identifiable, Equatable {
     var id = UUID()
     var date = Date()
     var text: String
