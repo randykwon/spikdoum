@@ -30,6 +30,7 @@ struct SlideCueControls: View {
 
     private struct Page: Equatable {
         let card: PresentationCueCard?
+        let count: Int
         let language: String
         let preferred: String
         let deckPath: String?
@@ -51,7 +52,7 @@ struct SlideCueControls: View {
         let session = model.activePresentation
         let cards = model.presentationRenderCache.cards(for: session.notesMarkdown)
         let index = min(max(0, session.activeCardIndex), max(0, cards.count - 1))
-        let page = Page(card: cards.indices.contains(index) ? cards[index] : nil,
+        let page = Page(card: cards.indices.contains(index) ? cards[index] : nil, count: cards.count,
                         language: language, preferred: model.sourceLanguageSpec?.code ?? model.lastFixedLanguage, deckPath: session.linkedDeckPath)
         let count = controller.items.filter { controller.checked.contains($0.id) }.count
         VStack(alignment: .leading, spacing: 9) {
@@ -210,24 +211,13 @@ struct SlideCueControls: View {
             var filter = CueCardLanguageFilter(rawValue: newPage.language) ?? .all
             if !content.isBilingual { filter = .all }
             else if filter == .all { filter = newPage.preferred.hasPrefix("ko") ? .korean : .english }
-            controller.load(page: card.index, items: SlideCueItem.items(card: card, content: content, filter: filter),
+            controller.load(page: card.index, pageCount: newPage.count, items: SlideCueItem.items(card: card, content: content, filter: filter),
                             positions: positions, card: card.id, filter: filter)
         }
     }
 
     private func pageButton(_ title: String, _ move: SlidePageMove, _ index: Int, _ count: Int) -> some View {
-        let target = move.destination(from: index, count: count)
-        let linked = sync.isEnabled && sync.autoSyncCueCardsToPPT && sync.connectedApp != nil
-        return Button(title) {
-            guard let target else { return }
-            if linked {
-                sync.perform(.goToSlide(target + 1))
-            } else {
-                model.updatePresentation { $0.activeCardIndex = target }
-            }
-        }
-        .disabled(target == nil || (linked && sync.isSendingCommand))
-        .help(target.map { "\(linked ? "PPT와 큐카드" : "큐카드만") \($0 + 1)페이지로 이동" } ?? title)
+        SlidePageButton(title: title, move: move, index: index, count: count, model: model, sync: sync)
     }
 
     private func row(_ index: Int, _ item: SlideCueItem) -> some View {
@@ -265,5 +255,41 @@ struct SlideCueControls: View {
         .padding(8)
         .background(controller.current == index ? Color.teal.opacity(0.28) : Color.white.opacity(0.06),
                     in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+struct SlidePageButton: View {
+    let title: String
+    let move: SlidePageMove
+    let index: Int
+    let count: Int
+    let model: AppModel
+    @ObservedObject var sync: PPTSlideSyncMonitor
+    var besideBadge = false
+
+    var body: some View {
+        let target = move.destination(from: index, count: count)
+        let linked = sync.isEnabled && sync.autoSyncCueCardsToPPT && sync.connectedApp != nil
+        Button {
+            guard let target, model.activePresentation.activeCardIndex == index else { return }
+            if linked {
+                sync.perform(.goToSlide(target + 1))
+            } else {
+                model.updatePresentation { $0.activeCardIndex = target }
+            }
+        } label: {
+            if besideBadge {
+                Label(title, systemImage: "arrow.right.circle.fill")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(red: 0.02, green: 0.39, blue: 0.42), in: Capsule())
+                    .contentShape(Capsule())
+            } else {
+                Text(title)
+            }
+        }
+        .disabled(target == nil || (linked && sync.isSendingCommand))
+        .help(target.map { "\(linked ? "PPT와 큐카드" : "큐카드만") \($0 + 1)페이지로 이동" } ?? title)
     }
 }

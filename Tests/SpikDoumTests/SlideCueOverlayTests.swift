@@ -341,3 +341,31 @@ import Testing
     #expect(SlidePageMove.middle.destination(from: 0, count: 1) == nil)
     #expect(SlidePageMove.next.destination(from: 0, count: 0) == nil)
 }
+
+@MainActor
+@Test func lastCheckedBadgeOffersNextPageOnlyWhenAvailable() {
+    let direct = SlideCueOverlay()
+    let positions = CueReadingPositions()
+    let items = (1...6).map { SlideCueItem(id: String($0), text: String($0), hint: nil) }
+    direct.connect(items: items, positions: positions, session: UUID(), card: "card", filter: .all)
+    for i in 0..<5 { direct.check(i) }
+    #expect(direct.nextPageAnchor(page: 0, count: 2) == nil)
+    direct.handleShortcut(.check)
+    #expect(direct.nextPageAnchor(page: 0, count: 2) == 5)
+    #expect(direct.nextPageAnchor(page: 1, count: 2) == nil)
+    direct.check(5)
+    #expect(direct.nextPageAnchor(page: 0, count: 2) == nil)
+    direct.close()
+}
+
+@Test func nextPageButtonFitsBesideBadgeAndAvoidsText() throws {
+    let frame = CGRect(x: -960, y: 100, width: 960, height: 540)
+    let badge = CGRect(x: -400, y: 200, width: 28, height: 28)
+    let right = try #require(SlidePinLayout.nextPageButton(beside: badge, frame: frame, occupied: [badge], text: []))
+    #expect(right.minX > badge.maxX)
+    let left = try #require(SlidePinLayout.nextPageButton(beside: badge, frame: frame, occupied: [badge], text: [right]))
+    #expect(left.maxX < badge.minX)
+    let corner = CGRect(x: -28, y: 100, width: 28, height: 28)
+    let result = try #require(SlidePinLayout.nextPageButton(beside: corner, frame: frame, occupied: [corner], text: []))
+    #expect(frame.contains(result) && !result.intersects(corner))
+}

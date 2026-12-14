@@ -28,6 +28,8 @@ final class SlideCueOverlay: ObservableObject {
     private weak var model: AppModel?
     private var control: NSPanel?
     private var badges: [Int: NSPanel] = [:]
+    private var nextPagePanel: NSPanel?
+    private var pageCount = 0
     private var tip: NSPanel?
     private var highlight: NSPanel?
     private var placement: NSPanel?
@@ -117,10 +119,11 @@ final class SlideCueOverlay: ObservableObject {
         return window
     }
 
-    func load(page: Int, items: [SlideCueItem], positions: CueReadingPositions,
+    func load(page: Int, pageCount: Int = 0, items: [SlideCueItem], positions: CueReadingPositions,
               card: String? = nil, filter: CueCardLanguageFilter = .all) {
         guard visible, let session = model?.activePresentation else { return }
         currentPage = page
+        self.pageCount = pageCount
         pins = SlideCuePinStore(path: session.linkedDeckPath).restore(sessionPins: session.slideCuePins)
         checked = session.checkedSlideCues ?? []
         connect(items: items, positions: positions, session: model?.selectedID, card: card, filter: filter)
@@ -310,7 +313,12 @@ final class SlideCueOverlay: ObservableObject {
             current = index
         } else {
             checked.insert(id)
-            current = Self.nextUnchecked(after: index, items: items, checked: checked) ?? index
+            // Keep the last badge on screen even when earlier cues were skipped.
+            if index == items.count - 1 && currentPage + 1 < pageCount {
+                current = index
+            } else {
+                current = Self.nextUnchecked(after: index, items: items, checked: checked) ?? index
+            }
         }
         model?.updatePresentation(saveImmediately: true) { $0.checkedSlideCues = checked }
         refreshSelection(previousRange: previousRange)
@@ -332,6 +340,7 @@ final class SlideCueOverlay: ObservableObject {
         }
         restingPointer = NSEvent.mouseLocation
         dismissTip()
+        updateNextPageButton()
     }
 
     static func remainingChecks(_ checks: Set<String>, afterResetting card: String) -> Set<String> {
@@ -393,7 +402,13 @@ final class SlideCueOverlay: ObservableObject {
         redraw()
     }
 
+    private func removeNextPageButton() {
+        nextPagePanel?.close()
+        nextPagePanel = nil
+    }
+
     private func clearMarkers() {
+        removeNextPageButton()
         for window in badges.values { window.close() }
         badges.removeAll()
         dismissTip()
@@ -454,6 +469,7 @@ final class SlideCueOverlay: ObservableObject {
             let view = SlideBadgeView(frame: CGRect(origin: .zero, size: rect.size))
             view.click = { [weak self] in self?.check(index) }
             view.beginMove = { [weak self] in
+                self?.removeNextPageButton()
                 self?.dragging = index
                 self?.dismissTip()
             }
@@ -478,6 +494,37 @@ final class SlideCueOverlay: ObservableObject {
             badges[index] = badge
             badge.orderFrontRegardless()
         }
+        updateNextPageButton()
+    }
+
+    func nextPageAnchor(page: Int, count: Int) -> Int? {
+        guard SlidePageMove.next.destination(from: page, count: count) != nil,
+              let last = items.indices.last, visibleIndices.contains(last),
+              checked.contains(items[last].id) else { return nil }
+        return last
+    }
+
+    private func updateNextPageButton() {
+        guard let model, let last = nextPageAnchor(page: currentPage, count: pageCount),
+              let badge = badges[last] else { removeNextPageButton(); return }
+        guard nextPagePanel == nil else { return }
+        let bounds = badge.screen.map { frame.intersection($0.visibleFrame) } ?? frame
+        let occupied = badges.values.map(\.frame) + [lastControlFrame]
+        let text = recognition.textBoxes.map { SlidePinLayout.textRect($0, in: frame) }
+        guard let rect = SlidePinLayout.nextPageButton(beside: badge.frame, frame: bounds,
+                                                      occupied: occupied, text: text) else { return }
+        let window = panel(size: rect.size)
+        window.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
+        window.setFrame(rect, display: false)
+        let button = SlidePageButton(title: "다음 페이지", move: .next, index: currentPage, count: pageCount,
+                                     model: model, sync: model.pptSlideSync, besideBadge: true)
+            .buttonStyle(.plain)
+            .allowsWindowActivationEvents()
+        let host = NSHostingView(rootView: button)
+        host.sizingOptions = []
+        window.contentView = host
+        nextPagePanel = window
+        window.orderFrontRegardless()
     }
 
     private func dismissTip() {

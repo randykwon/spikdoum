@@ -110,6 +110,28 @@ enum SlidePinLayout {
         return row(target.maxY + 6)
     }
 
+    static func nextPageButton(beside badge: CGRect, frame: CGRect, occupied: [CGRect], text: [CGRect]) -> CGRect? {
+        let width: CGFloat = 112, height: CGFloat = 32
+        guard frame.width >= width, frame.height >= height else { return nil }
+        let x = min(max(frame.minX, badge.midX - width / 2), frame.maxX - width)
+        let y = min(max(frame.minY, badge.midY - height / 2), frame.maxY - height)
+        var fallback: CGRect?
+        for gap in stride(from: CGFloat(6), through: 150, by: 36) {
+            let origins = [
+                CGPoint(x: badge.maxX + gap, y: y), CGPoint(x: badge.minX - width - gap, y: y),
+                CGPoint(x: x, y: badge.minY - height - gap), CGPoint(x: x, y: badge.maxY + gap)
+            ]
+            for origin in origins {
+                let rect = CGRect(origin: origin, size: CGSize(width: width, height: height))
+                let padded = rect.insetBy(dx: -2, dy: -2)
+                guard frame.contains(rect), !occupied.contains(where: { $0.intersects(padded) }) else { continue }
+                if !text.contains(where: { $0.intersects(padded) }) { return rect }
+                if fallback == nil { fallback = rect }
+            }
+        }
+        return fallback
+    }
+
     // Place unmatched cues in reading order, skipping pins and the control panel.
     static func edgeSlots(count: Int, frame: CGRect, occupied: [CGRect]) -> [CGRect] {
         guard count > 0, frame.width >= 44, frame.height >= 44 else { return [] }
