@@ -227,14 +227,20 @@ import Testing
 }
 
 @MainActor
-@Test func directSpaceMovesOneNumberAndPreservesChecks() {
-    let keys = OverlayKeySet.directSpace
+@Test func directArrowsNavigateAndSpaceChecksCurrentNumber() {
+    let keys = OverlayKeySet.direct
     #expect(keys.signature != OverlayKeySet.arrows.signature)
-    #expect(keys.direction(code: 49, flags: []) == .right)
-    #expect(keys.direction(code: 49, flags: [.shift, .capsLock]) == .left)
+    #expect(keys.direction(code: 49, flags: []) == .check)
+    #expect(keys.direction(code: 49, flags: [.shift, .capsLock]) == .shiftSpace)
     #expect(keys.direction(code: 49, flags: [.command]) == nil)
     #expect(keys.direction(code: 49, flags: [.option, .shift]) == nil)
-    #expect(keys.direction(code: 123, flags: []) == nil)
+    #expect(keys.direction(code: 123, flags: []) == .left)
+    #expect(keys.direction(code: 124, flags: [.function, .numericPad]) == .right)
+    #expect(keys.direction(code: 124, flags: [.command]) == nil)
+    #expect(keys.direction(code: 126, flags: []) == nil)
+    #expect(OverlayKeySet.arrows.direction(code: 124, flags: [], directActive: true) == nil)
+    #expect(OverlayKeySet.arrows.direction(code: 126, flags: [], directActive: true) == .up)
+    #expect(OverlayKeySet.arrows.direction(code: 124, flags: []) == .right)
     #expect(OverlayKeySet.arrows.direction(code: 49, flags: []) == nil)
     let positions = CueReadingPositions()
     let session = UUID()
@@ -242,18 +248,26 @@ import Testing
     let floating = positions.binding(session: session, card: "card", filter: .all)
     let items = (1...6).map { SlideCueItem(id: String($0), text: String($0), hint: nil) }
     direct.connect(items: items, positions: positions, session: session, card: "card", filter: .all)
-    direct.stepNumber(.left)
+    direct.handleShortcut(.left)
     #expect(direct.current == 0)
     for index in 1...5 {
-        direct.stepNumber(.right)
+        direct.handleShortcut(.right)
         #expect(direct.current == index)
         #expect(floating.wrappedValue == index)
     }
-    direct.stepNumber(.right)
+    direct.handleShortcut(.right)
     #expect(direct.current == 5)
-    direct.stepNumber(.left)
+    direct.handleShortcut(.left)
     #expect(direct.current == 4)
     #expect(floating.wrappedValue == 4)
     #expect(direct.checked.isEmpty)
+    direct.handleShortcut(.check)
+    #expect(direct.checked == ["5"])
+    #expect(floating.wrappedValue == 5)
+    direct.handleShortcut(.left)
+    #expect(direct.checked == ["5"])
+    direct.handleShortcut(.check)
+    #expect(direct.checked.isEmpty)
+    #expect(direct.current == 4)
     direct.close()
 }

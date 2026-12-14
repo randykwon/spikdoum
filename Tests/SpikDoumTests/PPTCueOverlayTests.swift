@@ -110,7 +110,7 @@ import Testing
 
 @Test func pptOverlayArrowNavigation() {
     func move(_ code: UInt32, from index: Int = 2) -> (sentence: Int?, page: Int?) {
-        OverlayArrow(rawValue: code)!.destination(position: index, count: 5, page: index, pages: 5)
+        OverlayShortcut(rawValue: code)!.destination(position: index, count: 5, page: index, pages: 5)
     }
     #expect(move(123).sentence == 1)
     #expect(move(124).sentence == 3)

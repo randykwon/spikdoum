@@ -266,12 +266,14 @@ final class SlideCueOverlay: ObservableObject {
         return items.firstIndex { !checked.contains($0.id) } ?? 0
     }
 
-    func stepNumber(_ direction: OverlayArrow) {
+    func handleShortcut(_ direction: OverlayShortcut) {
         guard placing == nil, dragging == nil, items.indices.contains(current),
-              model == nil || model?.activePresentation.activeCardIndex == currentPage,
-              let next = direction.destination(position: current, count: items.count, page: 0, pages: 1).sentence
-        else { return }
-        select(next)
+              model == nil || model?.activePresentation.activeCardIndex == currentPage else { return }
+        if direction == .check {
+            check(current)
+        } else if let next = direction.destination(position: current, count: items.count, page: 0, pages: 1).sentence {
+            select(next)
+        }
     }
 
     func select(_ index: Int) {
@@ -298,7 +300,7 @@ final class SlideCueOverlay: ObservableObject {
     }
 
     func check(_ index: Int) {
-        guard items.indices.contains(index), let model, model.activePresentation.activeCardIndex == currentPage else { return }
+        guard items.indices.contains(index), model == nil || model?.activePresentation.activeCardIndex == currentPage else { return }
         let previousRange = visibleIndices
         reviewing = false
         let id = items[index].id
@@ -309,7 +311,7 @@ final class SlideCueOverlay: ObservableObject {
             checked.insert(id)
             current = Self.nextUnchecked(after: index, items: items, checked: checked) ?? index
         }
-        model.updatePresentation(saveImmediately: true) { $0.checkedSlideCues = checked }
+        model?.updatePresentation(saveImmediately: true) { $0.checkedSlideCues = checked }
         refreshSelection(previousRange: previousRange)
     }
 

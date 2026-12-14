@@ -97,7 +97,7 @@ struct SlideCueControls: View {
                     Button("취소") { controller.redraw() }
                 }
             } else {
-                Text("Space 다음 · ⇧Space 이전 · 클릭 체크 · ⇧드래그 이동")
+                Text("← 이전 · → 다음 · Space 체크 · ⇧드래그 위치 이동")
                     .font(.caption).foregroundStyle(.mint)
             }
             HStack {
@@ -144,8 +144,8 @@ struct SlideCueControls: View {
         .allowsWindowActivationEvents()
         .background {
             if controller.visible && !controller.items.isEmpty && !showAppearance {
-                OverlayArrowKeys(slideShowApp: powerPointShow, keySet: .directSpace) { [weak controller] direction in
-                    controller?.stepNumber(direction)
+                OverlayArrowKeys(slideShowApp: powerPointShow, keySet: .direct) { [weak controller] direction in
+                    controller?.handleShortcut(direction)
                 }
                 .allowsHitTesting(false)
             }
