@@ -67,3 +67,18 @@ import Testing
     #expect(LiveSTTDisplayStore.latestUtterance(from: "[마이크]\n   ") == "")
     #expect(LiveSTTDisplayStore.latestUtterance(from: history + String(repeating: "한", count: 300)).count == 240)
 }
+
+@Test func backgroundScriptRenderMatchesOriginalAndTracksCorrections() async throws {
+    var conversation = Conversation(transcript: "A sentence. 두 번째 문장입니다.")
+    conversation.translations = [TranslationEntry(source: "A sentence.", translated: "문장입니다.", sourceStart: 0, sourceEnd: 11)]
+    let initial = ScriptRenderInput(conversation)
+    let formatted = try await initial.render()
+    #expect(formatted.paragraphs == ConversationScriptFormatter.paragraphs(for: conversation))
+    #expect(formatted.hasTail)
+    conversation.title = "Title change"
+    #expect(initial == ScriptRenderInput(conversation))
+    conversation.translations?[0].translated = "첫 문장입니다."
+    #expect(initial != ScriptRenderInput(conversation))
+    let revised = try await ScriptRenderInput(conversation).render()
+    #expect(revised.paragraphs != formatted.paragraphs)
+}

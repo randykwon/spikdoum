@@ -293,6 +293,42 @@ enum ConversationScriptFormatter {
     }
 }
 
+/// Snapshot only fields used for formatting. Streaming status, keywords and meter
+/// updates must not rebuild the entire script on the UI thread.
+struct ScriptRenderInput: Equatable, Sendable {
+    let id: UUID
+    let date: Date
+    let transcript: String
+    let translations: [TranslationEntry]?
+    let spans: [TranscriptSpan]?
+    let coveredSource: String?
+
+    init(_ conversation: Conversation) {
+        id = conversation.id
+        date = conversation.date
+        transcript = conversation.transcript
+        translations = conversation.translations
+        spans = conversation.transcriptSpans
+        coveredSource = conversation.organizedScript?.coveredSource
+    }
+
+    @concurrent func render() async throws -> ScriptRenderResult {
+        try Task.checkCancellation()
+        let source = Conversation(id: id, date: date, transcript: transcript, translations: translations, transcriptSpans: spans)
+        let paragraphs = ConversationScriptFormatter.paragraphs(for: source)
+        try Task.checkCancellation()
+        let input = ConversationScriptFormatter.scriptInputForPolishing(source, paragraphs: paragraphs)
+        return ScriptRenderResult(id: id, paragraphs: paragraphs,
+            hasTail: !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && coveredSource != input)
+    }
+}
+
+struct ScriptRenderResult: Sendable {
+    let id: UUID
+    let paragraphs: [ConversationScriptParagraph]
+    let hasTail: Bool
+}
+
 struct FullScriptPanel: View {
     @ObservedObject var model: AppModel
     var includeKeywordsWhenSummaryHidden: Bool = true
@@ -312,6 +348,7 @@ struct SummaryScriptPanel: View {
     var singleMode: DisplayScope = .combined
     @AppStorage("scriptDisplayMode") private var scriptModeRaw = ScriptDisplayMode.organized.rawValue
     @State private var copied = false
+    @State private var renderedScript: ScriptRenderResult?
 
     private var scriptMode: Binding<ScriptDisplayMode> {
         Binding(
@@ -380,15 +417,12 @@ struct SummaryScriptPanel: View {
 
     private var fullScriptSection: some View {
         let conversation = model.displayConversation
-        let paragraphs = conversation.map { ConversationScriptFormatter.paragraphs(for: $0) } ?? []
+        let input = conversation.map(ScriptRenderInput.init)
+        let rendered = renderedScript?.id == input?.id ? renderedScript : nil
+        let paragraphs = rendered?.paragraphs ?? []
         let organized = conversation?.organizedScript
         let mode = scriptMode.wrappedValue
-        let hasUnpolishedTail: Bool = {
-            guard let conversation else { return false }
-            let input = ConversationScriptFormatter.scriptInputForPolishing(conversation, paragraphs: paragraphs)
-            guard !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-            return organized?.coveredSource != input
-        }()
+        let hasUnpolishedTail = rendered?.hasTail ?? false
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
@@ -452,7 +486,9 @@ struct SummaryScriptPanel: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
-                        if paragraphs.isEmpty && organized == nil {
+                        if rendered == nil && input != nil && organized == nil {
+                            ProgressView().controlSize(.small)
+                        } else if paragraphs.isEmpty && organized == nil {
                             ContentUnavailableView(
                                 "정리된 스크립트가 없습니다",
                                 systemImage: "text.alignleft",
@@ -479,15 +515,17 @@ struct SummaryScriptPanel: View {
                     }
                     .padding(4)
                 }
-                .onChange(of: model.displayConversation?.transcript) { _, _ in
+                .task(id: input) {
+                    guard let input else { renderedScript = nil; return }
+                    guard let result = try? await input.render(), !Task.isCancelled else { return }
+                    renderedScript = result
+                }
+                .onChange(of: paragraphs.last) { _, _ in
                     if model.followLive {
                         var t = Transaction()
                         t.disablesAnimations = true
                         withTransaction(t) { proxy.scrollTo("script-bottom", anchor: .bottom) }
                     }
-                }
-                .onChange(of: model.displayConversation?.translations?.count) { _, _ in
-                    if model.followLive { proxy.scrollTo("script-bottom", anchor: .bottom) }
                 }
                 .onChange(of: model.displayConversation?.organizedScript?.updatedAt) { _, _ in
                     if model.followLive { proxy.scrollTo("script-bottom", anchor: .bottom) }

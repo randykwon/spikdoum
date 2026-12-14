@@ -419,8 +419,7 @@ extension AppModel {
             }
             timer = Task { [weak self] in
                 while !Task.isCancelled {
-                    let tickSeconds: Double = (self?.simpleFastMode ?? false) ? 0.9 : 2.0
-                    try? await Task.sleep(for: .milliseconds(Int(tickSeconds * 1000)))
+                    try? await Task.sleep(for: .seconds(2))
                     guard !Task.isCancelled, let self else { return }
                     if !self.simpleFastMode && !self.shouldSuppressBackgroundLLMForPresentation && (self.autoAdvice || self.showTranslationKeywords) {
                         await self.refreshAssistance()
@@ -433,8 +432,9 @@ extension AppModel {
             managedMic.stop(); managedSystem.stop(); systemAudio.stop(); systemSpeech.stop(); capture.stop(); cloudCapture.stop()
             audioLevelMonitor.level = 0
             micLevelMonitor.level = 0
-            guard captureRun == run, !(error is CancellationError) else { return }
+            guard captureRun == run else { return }
             captureRun = UUID()
+            if error is CancellationError { sttStatus = "듣기 중지"; return }
             sttStatus = "시작 실패"; message = error.localizedDescription
             UserDefaults.standard.set(error.localizedDescription, forKey: "systemAudioDiagnosticError")
         }
