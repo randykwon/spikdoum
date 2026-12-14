@@ -299,3 +299,32 @@ import Testing
     #expect(above.minY > bottom.maxY && frame.contains(above))
     #expect(SlidePinLayout.automaticPin(below: bottom, frame: frame, occupied: [frame]) == nil)
 }
+
+@MainActor
+@Test func slideCueResetAllClearsOnlyThisPresentationAndSyncsOnce() {
+    let positions = CueReadingPositions()
+    let session = UUID()
+    let other = positions.binding(session: UUID(), card: "card-1", filter: .english)
+    other.wrappedValue = 4
+    let direct = SlideCueOverlay()
+    let items = (1...9).map { SlideCueItem(id: String($0), text: String($0), hint: nil) }
+    direct.connect(items: items, positions: positions, session: session, card: "card-1", filter: .english)
+    let floating = positions.binding(session: session, card: "card-1", filter: .english)
+    floating.wrappedValue = 6
+    for filter in CueCardLanguageFilter.allCases {
+        positions.binding(session: session, card: "card-2", filter: filter).wrappedValue = 3
+    }
+    #expect(direct.current == 6)
+    var notifications = 0
+    let subscription = positions.onPositionChange { notifications += 1 }
+    positions.resetAll(session: session)
+    #expect(floating.wrappedValue == 0)
+    #expect(direct.current == 0)
+    #expect(other.wrappedValue == 4)
+    for filter in CueCardLanguageFilter.allCases {
+        #expect(positions.savedPosition(session: session, card: "card-2", filter: filter) == nil)
+    }
+    #expect(notifications == 1)
+    subscription.cancel()
+    direct.close()
+}

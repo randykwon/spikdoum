@@ -339,13 +339,25 @@ final class SlideCueOverlay: ObservableObject {
     }
 
     func resetPage(model: AppModel, positions: CueReadingPositions) {
+        resetProgress(model: model, positions: positions, allPages: false)
+    }
+
+    func resetAll(model: AppModel, positions: CueReadingPositions) {
+        resetProgress(model: model, positions: positions, allPages: true)
+    }
+
+    private func resetProgress(model: AppModel, positions: CueReadingPositions, allPages: Bool) {
         let session = model.activePresentation
         let cards = model.presentationRenderCache.cards(for: session.notesMarkdown)
-        guard !cards.isEmpty, model.current?.archivedAt == nil else { return }
+        guard !cards.isEmpty, let conversation = model.current, conversation.archivedAt == nil else { return }
         let card = cards[min(max(0, session.activeCardIndex), cards.count - 1)]
-        let remaining = Self.remainingChecks(session.checkedSlideCues ?? [], afterResetting: card.id)
+        let remaining: Set<String> = allPages ? [] : Self.remainingChecks(session.checkedSlideCues ?? [], afterResetting: card.id)
         model.updatePresentation(saveImmediately: true) { $0.checkedSlideCues = remaining }
-        positions.reset(session: model.selectedID, card: card.id)
+        if allPages {
+            positions.resetAll(session: conversation.id)
+        } else {
+            positions.reset(session: conversation.id, card: card.id)
+        }
         if visible && currentPage == card.index {
             reviewing = false
             checked = remaining

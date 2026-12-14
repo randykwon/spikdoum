@@ -9,6 +9,7 @@ struct SlideCueControls: View {
 
     @AppStorage(SlideCueAppearance.badgeKey) private var badgeTransparency = SlideCueAppearance.badgeDefault
     @State private var showAppearance = false
+    @State private var confirmingReset = false
     @State private var warnBeforeNext = false
 
     private struct Page: Equatable {
@@ -121,17 +122,44 @@ struct SlideCueControls: View {
                     .onChange(of: page) { _, _ in proxy.scrollTo(controller.current, anchor: .top) }
                 }
             }
-            HStack {
+            HStack(spacing: 5) {
                 Button("이전", systemImage: "chevron.left") { go(index - 1) }
+                    .labelStyle(.iconOnly).help("이전 페이지")
                     .disabled(index == 0 || sync.isSendingCommand)
                 Text("\(cards.isEmpty ? 0 : index + 1)/\(cards.count)").monospacedDigit()
                 Button("다음", systemImage: "chevron.right") {
                     if count < controller.items.count { warnBeforeNext = true }
                     else { go(index + 1) }
                 }
+                    .labelStyle(.iconOnly).help("다음 페이지")
                     .disabled(index + 1 >= cards.count || sync.isSendingCommand)
                 Spacer()
-                Button("이 페이지 리셋") { controller.resetPage(model: model, positions: positions) }.disabled(cards.isEmpty)
+                Button("이 페이지 리셋") {
+                    warnBeforeNext = false
+                    controller.resetPage(model: model, positions: positions)
+                }
+                .disabled(cards.isEmpty)
+                Button("모두 리셋") { confirmingReset = true }
+                    .disabled(cards.isEmpty || model.current?.archivedAt != nil)
+                    .help("현재 발표의 모든 페이지에서 완료 체크와 읽기 위치 초기화")
+                    .popover(isPresented: $confirmingReset) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("모든 페이지를 리셋할까요?").font(.headline)
+                            Text("완료 체크를 지우고 각 페이지의 첫 문장으로 돌아갑니다. 현재 슬라이드와 저장한 번호 위치는 유지됩니다.")
+                                .fixedSize(horizontal: false, vertical: true)
+                            HStack {
+                                Spacer()
+                                Button("취소") { confirmingReset = false }
+                                Button("모두 리셋", role: .destructive) {
+                                    confirmingReset = false
+                                    warnBeforeNext = false
+                                    controller.resetAll(model: model, positions: positions)
+                                }
+                            }
+                        }
+                        .padding(14)
+                        .frame(width: 270)
+                    }
             }
             .controlSize(.small)
             Text("전체 화면 공유 시 표시될 수 있습니다. PPT 창만 공유하세요.")
@@ -143,7 +171,7 @@ struct SlideCueControls: View {
         .environment(\.colorScheme, .dark)
         .allowsWindowActivationEvents()
         .background {
-            if controller.visible && !controller.items.isEmpty && !showAppearance {
+            if controller.visible && !controller.items.isEmpty && !showAppearance && !confirmingReset {
                 OverlayArrowKeys(slideShowApp: powerPointShow, keySet: .direct) { [weak controller] direction in
                     controller?.handleShortcut(direction)
                 }
@@ -154,6 +182,7 @@ struct SlideCueControls: View {
             controller.applyBadgeTransparency(value)
         }
         .onChange(of: page, initial: true) { _, newPage in
+            confirmingReset = false
             warnBeforeNext = false
             guard let card = newPage.card else { controller.load(page: 0, items: [], positions: positions); return }
             let content = model.presentationRenderCache.formattedCard(for: card, in: session.notesMarkdown)

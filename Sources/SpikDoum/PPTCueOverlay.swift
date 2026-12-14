@@ -19,6 +19,14 @@ final class CueReadingPositions: ObservableObject {
         }
     }
 
+    func resetAll(session: UUID) {
+        let prefix = session.uuidString + "-"
+        let remaining = positions.filter { !$0.key.hasPrefix(prefix) }
+        guard remaining.count != positions.count else { return }
+        positions = remaining
+        changes.send()
+    }
+
     func savedPosition(session: UUID?, card: String, filter: CueCardLanguageFilter) -> Int? {
         positions["\(session?.uuidString ?? "")-\(card)-\(filter.rawValue)"]
     }
