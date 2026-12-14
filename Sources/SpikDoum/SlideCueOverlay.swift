@@ -602,7 +602,7 @@ final class SlideCueOverlay: ObservableObject {
             Text(item.text).font(.system(size: sentenceSize, weight: .semibold))
             if let korean = item.koreanText {
                 Text(korean)
-                    .font(.system(size: sentenceSize / 2, weight: .medium))
+                    .font(.system(size: 14, weight: .medium))
                     .lineSpacing(2)
                     .foregroundStyle(.white.opacity(0.95))
             } else if let hint = item.hint {
