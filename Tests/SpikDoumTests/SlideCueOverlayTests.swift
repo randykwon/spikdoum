@@ -271,3 +271,31 @@ import Testing
     #expect(direct.current == 4)
     direct.close()
 }
+
+@Test func automaticSlidePinPrefersWhitespaceBelowMatchedText() throws {
+    let frame = CGRect(x: -1200, y: 200, width: 1000, height: 600)
+    let target = SlidePinLayout.textRect(CGRect(x: 0.2, y: 0.5, width: 0.4, height: 0.1), in: frame)
+    #expect(target.minY == 500)
+    let first = try #require(SlidePinLayout.automaticPin(below: target, frame: frame, occupied: [target]))
+    #expect(first.midX == -800)
+    #expect(first.maxY == target.minY - 6)
+    let caption = first.insetBy(dx: -30, dy: 0)
+    let second = try #require(SlidePinLayout.automaticPin(below: target, frame: frame, occupied: [target, caption]))
+    #expect(second.maxY == first.maxY)
+    #expect(!second.intersects(caption))
+    let third = try #require(SlidePinLayout.automaticPin(below: target, frame: frame, occupied: [caption, second]))
+    #expect(!third.intersects(second) && !third.intersects(caption))
+    #expect(frame.contains(third))
+}
+
+@Test func automaticSlidePinAvoidsDenseTextAndBottomEdge() throws {
+    let frame = CGRect(x: 0, y: 0, width: 640, height: 360)
+    let target = CGRect(x: 50, y: 50, width: 540, height: 30)
+    let nextLine = CGRect(x: 0, y: 10, width: 640, height: 32)
+    let side = try #require(SlidePinLayout.automaticPin(below: target, frame: frame, occupied: [nextLine]))
+    #expect(!side.intersects(target) && !side.intersects(nextLine))
+    let bottom = CGRect(x: 0, y: 0, width: 640, height: 28)
+    let above = try #require(SlidePinLayout.automaticPin(below: bottom, frame: frame, occupied: []))
+    #expect(above.minY > bottom.maxY && frame.contains(above))
+    #expect(SlidePinLayout.automaticPin(below: bottom, frame: frame, occupied: [frame]) == nil)
+}

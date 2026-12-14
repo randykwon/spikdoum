@@ -7,7 +7,8 @@ import ScreenCaptureKit
 final class SlideCueOverlay: ObservableObject {
     @Published private(set) var visible = false
     @Published private(set) var items: [SlideCueItem] = []
-    @Published private(set) var matches: [Int: SlideTextRegion] = [:]
+    @Published private var recognition = SlideCueRecognition()
+    var matches: [Int: SlideTextRegion] { recognition.matches }
     @Published private(set) var status = "PowerPoint 창을 찾는 중…"
     @Published private(set) var windows: [ShareableWindowInfo] = []
     @Published private(set) var activeID: CGWindowID?
@@ -95,7 +96,7 @@ final class SlideCueOverlay: ObservableObject {
         positionSubscription = nil
         readingPosition = nil
         items = []
-        matches = [:]
+        recognition = SlideCueRecognition()
         checked = []
         pins = [:]
         activeID = nil
@@ -178,7 +179,7 @@ final class SlideCueOverlay: ObservableObject {
         scan?.cancel()
         activeID = nil
         frame = .zero
-        matches = [:]
+        recognition = SlideCueRecognition()
         clearMarkers()
     }
 
@@ -195,7 +196,7 @@ final class SlideCueOverlay: ObservableObject {
             scan?.cancel()
             clearMarkers()
             activeID = nil
-            matches = [:]
+            recognition = SlideCueRecognition()
             frame = .zero
         }
         if status != message { status = message }
@@ -226,7 +227,7 @@ final class SlideCueOverlay: ObservableObject {
         activeID = id
         frame = nextFrame
         if needsScan {
-            matches = [:]
+            recognition = SlideCueRecognition()
             recognize(target)
         }
         redraw()
@@ -251,8 +252,8 @@ final class SlideCueOverlay: ObservableObject {
                 try Task.checkCancellation()
                 let result = try await SlideCueRecognizer.shared.match(scripts, image: image)
                 guard !Task.isCancelled, let self, self.generation == token else { return }
-                matches = result
-                status = "자동 연결 \(result.count)/\(scripts.count) · 위치를 직접 조정할 수 있습니다."
+                recognition = result
+                status = "자동 연결 \(result.matches.count)/\(scripts.count) · 위치를 직접 조정할 수 있습니다."
                 if placing == nil && dragging == nil { redraw() }
             } catch {
                 guard !Task.isCancelled, self?.generation == token else { return }
@@ -398,20 +399,12 @@ final class SlideCueOverlay: ObservableObject {
         var rects: [Int: CGRect] = [:]
         var missing: [Int] = []
         lastControlFrame = control?.frame ?? .zero
-        // Reserve manual locations before automatic matches can occupy them.
-        let manual = visibleIndices.filter { pins[items[$0].id] != nil }
-        let automatic = visibleIndices.filter { pins[items[$0].id] == nil }
-        for index in manual + automatic {
-            let item = items[index]
-            let point: CGPoint
-            if let pin = pins[item.id] {
-                point = pin
-            } else if let box = matches[index]?.box {
-                point = CGPoint(x: box.minX - 18 / frame.width, y: box.midY)
-            } else {
-                missing.append(index)
-                continue
-            }
+        let screen = NSScreen.screens.first { $0.frame.contains(CGPoint(x: frame.midX, y: frame.midY)) }
+        let safeFrame = screen.map { frame.intersection($0.visibleFrame) } ?? frame
+        let textRects = recognition.textBoxes.map { SlidePinLayout.textRect($0, in: frame) }
+        // Explicitly placed badges stay where the presenter put them.
+        for index in visibleIndices {
+            guard let point = pins[items[index].id] else { continue }
             let rect = SlidePinLayout.pin(point, frame: frame, occupied: occupied)
             guard !occupied.contains(where: { $0.intersects(rect) }) else {
                 missing.append(index)
@@ -420,10 +413,24 @@ final class SlideCueOverlay: ObservableObject {
             occupied.append(rect)
             rects[index] = rect
         }
-        let screen = NSScreen.screens.first { $0.frame.contains(CGPoint(x: frame.midX, y: frame.midY)) }
-        let safeFrame = screen.map { frame.intersection($0.visibleFrame) } ?? frame
-        let slots = SlidePinLayout.edgeSlots(count: missing.count, frame: safeFrame,
-                                             occupied: occupied + [lastControlFrame])
+        occupied.append(lastControlFrame)
+        for index in visibleIndices where pins[items[index].id] == nil {
+            guard let box = matches[index]?.box,
+                  let rect = SlidePinLayout.automaticPin(below: SlidePinLayout.textRect(box, in: frame),
+                                                         frame: safeFrame, occupied: occupied + textRects) else {
+                missing.append(index)
+                continue
+            }
+            occupied.append(rect)
+            rects[index] = rect
+        }
+        var slots = SlidePinLayout.edgeSlots(count: missing.count, frame: safeFrame, occupied: occupied + textRects)
+        // On a completely packed slide keep every cue accessible even if no clear spot remains.
+        if slots.count < missing.count {
+            slots += SlidePinLayout.edgeSlots(count: missing.count - slots.count, frame: safeFrame,
+                                              occupied: occupied + slots)
+            slots.sort { $0.minY == $1.minY ? $0.minX < $1.minX : $0.minY > $1.minY }
+        }
         for (index, rect) in zip(missing.sorted(), slots) { rects[index] = rect }
         for index in visibleIndices {
             guard let rect = rects[index] else { continue }
@@ -515,8 +522,7 @@ final class SlideCueOverlay: ObservableObject {
         updateOpacity(index, hovering: true)
         let item = items[index]
         if pins[item.id] == nil, let box = matches[index]?.box {
-            let target = CGRect(x: frame.minX + box.minX * frame.width, y: frame.minY + box.minY * frame.height,
-                                width: box.width * frame.width, height: box.height * frame.height).insetBy(dx: -3, dy: -3)
+            let target = SlidePinLayout.textRect(box, in: frame).insetBy(dx: -3, dy: -3)
             let outline = panel(size: target.size)
             outline.ignoresMouseEvents = true
             outline.setFrame(target, display: false)

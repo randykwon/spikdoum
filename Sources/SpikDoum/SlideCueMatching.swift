@@ -78,6 +78,38 @@ enum SlidePinLayout {
         CGRect(x: frame.minX, y: primaryHeight - frame.maxY, width: frame.width, height: frame.height)
     }
 
+    static func textRect(_ box: CGRect, in frame: CGRect) -> CGRect {
+        CGRect(x: frame.minX + box.minX * frame.width, y: frame.minY + box.minY * frame.height,
+               width: box.width * frame.width, height: box.height * frame.height)
+    }
+
+    // Vision and AppKit both use a bottom-left origin. Keep the badge outside
+    // the highlight and slide it along the lower edge before trying other sides.
+    static func automaticPin(below target: CGRect, frame: CGRect, occupied: [CGRect]) -> CGRect? {
+        guard frame.width >= 28, frame.height >= 28 else { return nil }
+        func candidate(_ x: CGFloat, _ y: CGFloat) -> CGRect? {
+            let rect = CGRect(x: x, y: y, width: 28, height: 28)
+            let padded = rect.insetBy(dx: -3, dy: -3)
+            guard frame.contains(rect), !padded.intersects(target),
+                  !occupied.contains(where: { $0.intersects(padded) }) else { return nil }
+            return rect
+        }
+        let center = min(max(target.midX - 14, frame.minX), frame.maxX - 28)
+        let below = target.minY - 34
+        func row(_ y: CGFloat) -> CGRect? {
+            guard y >= frame.minY, y + 28 <= frame.maxY else { return nil }
+            if let rect = candidate(center, y) { return rect }
+            for offset in stride(from: CGFloat(6), through: target.width / 2 + 36, by: 6) {
+                if let rect = candidate(center - offset, y) ?? candidate(center + offset, y) { return rect }
+            }
+            return nil
+        }
+        if let rect = row(below) { return rect }
+        let sideY = min(max(target.midY - 14, frame.minY), frame.maxY - 28)
+        if let rect = candidate(target.minX - 34, sideY) ?? candidate(target.maxX + 6, sideY) { return rect }
+        return row(target.maxY + 6)
+    }
+
     // Place unmatched cues in reading order, skipping pins and the control panel.
     static func edgeSlots(count: Int, frame: CGRect, occupied: [CGRect]) -> [CGRect] {
         guard count > 0, frame.width >= 44, frame.height >= 44 else { return [] }
@@ -114,14 +146,20 @@ enum SlidePinLayout {
 }
 
 // Keep expensive first-use Vision work off the main actor. A page change discards stale requests.
+struct SlideCueRecognition: Sendable {
+    var matches: [Int: SlideTextRegion] = [:]
+    var textBoxes: [CGRect] = []
+}
+
 actor SlideCueRecognizer {
     static let shared = SlideCueRecognizer()
 
-    func match(_ scripts: [String], image: CGImage) throws -> [Int: SlideTextRegion] {
+    func match(_ scripts: [String], image: CGImage) throws -> SlideCueRecognition {
         try Task.checkCancellation()
         let regions = try SlideTextRegion.recognize(image)
         try Task.checkCancellation()
-        return SlideTextRegion.match(scripts, regions: regions)
+        return SlideCueRecognition(matches: SlideTextRegion.match(scripts, regions: regions),
+                                   textBoxes: regions.map(\.box))
     }
 }
 
