@@ -596,10 +596,18 @@ final class SlideCueOverlay: ObservableObject {
             outline.orderFrontRegardless()
         }
         let width = min(430, frame.width - 16)
+        let sentenceSize: CGFloat = 20
         let content = VStack(alignment: .leading, spacing: 6) {
             Text("\(index + 1) · 클릭으로 체크 · ⇧ 드래그로 이동").font(.caption.bold()).foregroundStyle(.mint)
-            Text(item.text).font(.system(size: 19, weight: .semibold))
-            if let hint = item.hint { Text(hint).font(.system(size: 15)).foregroundStyle(.white.opacity(0.8)) }
+            Text(item.text).font(.system(size: sentenceSize, weight: .semibold))
+            if let korean = item.koreanText {
+                Text(korean)
+                    .font(.system(size: sentenceSize / 2, weight: .medium))
+                    .lineSpacing(2)
+                    .foregroundStyle(.white.opacity(0.95))
+            } else if let hint = item.hint {
+                Text(hint).font(.system(size: 15)).foregroundStyle(.white.opacity(0.8))
+            }
         }
         .foregroundStyle(.white)
         .padding(14)

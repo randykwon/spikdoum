@@ -373,3 +373,30 @@ import Testing
     let result = try #require(SlidePinLayout.nextPageButton(beside: corner, frame: frame, occupied: [corner], text: []))
     #expect(frame.contains(result) && !result.intersects(corner))
 }
+
+@MainActor
+@Test func directBadgeKoreanTextFollowsScriptWithoutRepeatingMissingTranslations() throws {
+    let cards = PresentationNotesParser.parse("""
+    # 소개
+    Welcome everyone. Let us begin.
+    환영합니다. 시작하겠습니다.
+    Here is the plan.
+    계획을 설명하겠습니다. 첫 번째 목표입니다.
+    # 별도 대본
+    [English Script]
+    Welcome everyone. Let us begin.
+    [한국어 대본]
+    환영합니다.
+    [예상 질문 | Anticipated Questions]
+    얼마인가요?
+    # English only
+    Thank you.
+    """)
+    try #require(cards.count == 3)
+    func cues(_ card: PresentationCueCard) -> [SlideCueItem] {
+        SlideCueItem.items(card: card, content: CueCardReadabilityFormatter.format(card), filter: .english)
+    }
+    #expect(cues(cards[0]).map(\.koreanText) == ["환영합니다.", "시작하겠습니다.", "계획을 설명하겠습니다. 첫 번째 목표입니다."])
+    #expect(cues(cards[1]).map(\.koreanText) == ["환영합니다.", nil])
+    #expect(cues(cards[2]).map(\.koreanText) == [nil])
+}

@@ -233,7 +233,7 @@ struct SlideCueControls: View {
             Button { controller.select(index) } label: {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("\(index + 1). \(item.text)").font(.system(size: 15, weight: .medium))
-                    if let hint = item.hint { Text(hint).foregroundStyle(.secondary) }
+                    if let hint = item.koreanText ?? item.hint { Text(hint).foregroundStyle(.secondary) }
                     Text(manual ? "직접 지정" : controller.matches[index].map { "자동 · \($0.text)" } ?? "왼쪽 상단 배치")
                         .font(.caption).foregroundStyle(manual || controller.matches[index] != nil ? Color.mint : .orange)
                         .lineLimit(1)

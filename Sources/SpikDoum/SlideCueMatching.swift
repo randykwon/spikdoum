@@ -58,17 +58,28 @@ struct SlideCueItem: Identifiable, Equatable {
     let id: String
     let text: String
     let hint: String?
+    // Keep the original paragraph hint for OCR and use sentence-level text for display.
+    var koreanText: String? = nil
 
     @MainActor
     static func items(card: PresentationCueCard, content: CueCardFormattedContent,
                       filter: CueCardLanguageFilter) -> [Self] {
         let lines = FocusedCueReader.sentences(content.blocks, filter: filter)
+        let notes = filter == .english ? OverlayKoreanNotes(blocks: content.blocks, lines: lines) : nil
         var occurrences: [String: Int] = [:]
-        return lines.map { line in
+        return lines.enumerated().map { index, line in
             let fingerprint = PresentationSession.notesFingerprint("\(card.title)\n\(line.text)")
             let ordinal = occurrences[fingerprint, default: 0]
             occurrences[fingerprint] = ordinal + 1
-            return Self(id: "\(card.id)-\(fingerprint)-\(ordinal)", text: line.text, hint: line.hint)
+            var item = Self(id: "\(card.id)-\(fingerprint)-\(ordinal)", text: line.text, hint: line.hint)
+            if let notes, notes.sentences.indices.contains(notes.anchors[index]) {
+                let start = notes.anchors[index]
+                // Include any extra Korean sentences belonging to the same paired paragraph.
+                let next = notes.anchors.indices.contains(index + 1) ? notes.anchors[index + 1] : notes.sentences.count
+                let end = notes.paired ? min(notes.sentences.count, max(start + 1, next)) : start + 1
+                item.koreanText = notes.sentences[start..<end].joined(separator: " ")
+            }
+            return item
         }
     }
 }
