@@ -68,8 +68,8 @@ struct FocusedCueReader: View {
                         Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).accessibilityLabel("언급 완료")
                     }
                     Spacer()
-                    Button(overlayVisible ? "이전 ←" : "이전 ↑") { step(-1) }.disabled(position == 0)
-                    Button("다음 ␣") { step(1) }
+                    Button(overlayVisible && !directVisible ? "이전 ←" : "이전 ↑") { step(-1) }.disabled(position == 0)
+                    Button(directVisible ? "다음 ↓" : "다음 ␣") { step(1) }
                         .buttonStyle(.borderedProminent)
                         .disabled(position + 1 == lines.count)
                 }
@@ -116,7 +116,7 @@ struct FocusedCueReader: View {
         }
         .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(ReadingSpaceShortcut(enabled: !lines.isEmpty, handlesSpace: !directVisible, previous: overlayVisible ? nil : { step(-1) }) { step(1) })
+        .background(ReadingSpaceShortcut(enabled: !lines.isEmpty, handlesSpace: !directVisible, previous: (overlayVisible || directVisible) ? nil : { step(-1) }) { step(1) })
         .onChange(of: content.blocks, initial: true) { _, blocks in
             lines = Self.sentences(blocks, filter: filter)
             position = min(position, max(0, lines.count - 1))

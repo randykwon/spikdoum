@@ -273,10 +273,11 @@ final class SlideCueOverlay: ObservableObject {
     func handleShortcut(_ direction: OverlayShortcut) {
         guard placing == nil, dragging == nil, items.indices.contains(current),
               model == nil || model?.activePresentation.activeCardIndex == currentPage else { return }
-        if direction == .check {
-            check(current)
-        } else if let next = direction.destination(position: current, count: items.count, page: 0, pages: 1).sentence {
-            select(next)
+        switch direction {
+        case .up, .shiftSpace: select(current - 1)
+        case .down: select(current + 1)
+        case .check: check(current)
+        case .left, .right: break
         }
     }
 

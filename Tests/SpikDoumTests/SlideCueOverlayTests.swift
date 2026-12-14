@@ -227,19 +227,23 @@ import Testing
 }
 
 @MainActor
-@Test func directArrowsNavigateAndSpaceChecksCurrentNumber() {
+@Test func directVerticalArrowsNavigateAndSpaceChecksCurrentNumber() {
     let keys = OverlayKeySet.direct
     #expect(keys.signature != OverlayKeySet.arrows.signature)
     #expect(keys.direction(code: 49, flags: []) == .check)
     #expect(keys.direction(code: 49, flags: [.shift, .capsLock]) == .shiftSpace)
     #expect(keys.direction(code: 49, flags: [.command]) == nil)
     #expect(keys.direction(code: 49, flags: [.option, .shift]) == nil)
-    #expect(keys.direction(code: 123, flags: []) == .left)
-    #expect(keys.direction(code: 124, flags: [.function, .numericPad]) == .right)
-    #expect(keys.direction(code: 124, flags: [.command]) == nil)
-    #expect(keys.direction(code: 126, flags: []) == nil)
-    #expect(OverlayKeySet.arrows.direction(code: 124, flags: [], directActive: true) == nil)
-    #expect(OverlayKeySet.arrows.direction(code: 126, flags: [], directActive: true) == .up)
+    #expect(keys.direction(code: 123, flags: []) == nil)
+    #expect(keys.direction(code: 124, flags: [.function, .numericPad]) == nil)
+    #expect(keys.direction(code: 126, flags: [.function, .numericPad]) == .up)
+    #expect(keys.direction(code: 125, flags: [.function, .numericPad]) == .down)
+    #expect(keys.direction(code: 125, flags: [.command]) == nil)
+    for code: UInt16 in [123, 124, 125, 126] {
+        #expect(OverlayKeySet.arrows.direction(code: code, flags: [], directActive: true) == nil)
+    }
+    #expect(OverlayKeySet.arrows.direction(code: 126, flags: []) == .up)
+    #expect(OverlayKeySet.arrows.direction(code: 125, flags: []) == .down)
     #expect(OverlayKeySet.arrows.direction(code: 124, flags: []) == .right)
     #expect(OverlayKeySet.arrows.direction(code: 49, flags: []) == nil)
     let positions = CueReadingPositions()
@@ -248,23 +252,23 @@ import Testing
     let floating = positions.binding(session: session, card: "card", filter: .all)
     let items = (1...6).map { SlideCueItem(id: String($0), text: String($0), hint: nil) }
     direct.connect(items: items, positions: positions, session: session, card: "card", filter: .all)
-    direct.handleShortcut(.left)
+    direct.handleShortcut(.up)
     #expect(direct.current == 0)
     for index in 1...5 {
-        direct.handleShortcut(.right)
+        direct.handleShortcut(.down)
         #expect(direct.current == index)
         #expect(floating.wrappedValue == index)
     }
-    direct.handleShortcut(.right)
+    direct.handleShortcut(.down)
     #expect(direct.current == 5)
-    direct.handleShortcut(.left)
+    direct.handleShortcut(.up)
     #expect(direct.current == 4)
     #expect(floating.wrappedValue == 4)
     #expect(direct.checked.isEmpty)
     direct.handleShortcut(.check)
     #expect(direct.checked == ["5"])
     #expect(floating.wrappedValue == 5)
-    direct.handleShortcut(.left)
+    direct.handleShortcut(.up)
     #expect(direct.checked == ["5"])
     direct.handleShortcut(.check)
     #expect(direct.checked.isEmpty)

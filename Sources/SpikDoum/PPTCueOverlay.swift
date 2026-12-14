@@ -71,7 +71,7 @@ final class PPTCueOverlay: ObservableObject {
     func toggle(model: AppModel, positions: CueReadingPositions, direct: SlideCueOverlay) {
         if visible { close(); return }
         let window = Self.makePanel()
-        let content = OverlayReader(model: model, sync: model.pptSlideSync, positions: positions,
+        let content = OverlayReader(model: model, sync: model.pptSlideSync, positions: positions, direct: direct,
                                     resetPage: { [weak direct] in direct?.resetPage(model: model, positions: positions) },
                                     openDirect: { [weak direct] in direct?.toggle(model, positions: positions) },
                                     openReferences: { [weak self] in self?.references.show(model: model) },
@@ -129,6 +129,7 @@ private struct OverlayReader: View {
     @ObservedObject var model: AppModel
     @ObservedObject var sync: PPTSlideSyncMonitor
     @ObservedObject var positions: CueReadingPositions
+    @ObservedObject var direct: SlideCueOverlay
     let resetPage: () -> Void
     let openDirect: () -> Void
     let openReferences: () -> Void
@@ -252,7 +253,7 @@ private struct OverlayReader: View {
                 let card = cards[page]
                 OverlaySentences(content: content, filter: filter, size: size, showKorean: showKorean,
                                  position: positions.binding(session: model.selectedID, card: card.id, filter: filter),
-                                 sync: sync, page: page, pageCount: cards.count) { target in
+                                 sync: sync, page: page, pageCount: cards.count, directActive: direct.visible && !direct.items.isEmpty) { target in
                     if sync.isEnabled && sync.autoSyncCueCardsToPPT && sync.connectedApp != nil {
                         sync.perform(.goToSlide(target + 1))
                     } else {
@@ -388,6 +389,7 @@ private struct OverlaySentences: View {
     @ObservedObject var sync: PPTSlideSyncMonitor
     let page: Int
     let pageCount: Int
+    let directActive: Bool
     let selectPage: (Int) -> Void
     @State private var lines: [FocusedCueReader.Line] = []
     @State private var notes: OverlayKoreanNotes?
@@ -458,7 +460,7 @@ private struct OverlaySentences: View {
                         .contentShape(Rectangle())
                 }
                 .disabled(position <= 0)
-                .help("이전 문장 (←)")
+                .help(directActive ? "이전 문장 (↑)" : "이전 문장 (←)")
                 Text("\(position + 1)/\(lines.count)").monospacedDigit().fixedSize()
                 Button { position += 1 } label: {
                     HStack(spacing: 4) {
@@ -471,7 +473,7 @@ private struct OverlaySentences: View {
                     .contentShape(Rectangle())
                 }
                 .disabled(position + 1 >= lines.count)
-                .help("다음 문장 (→)")
+                .help(directActive ? "다음 문장 (↓)" : "다음 문장 (→)")
             }
         }
     }
@@ -489,7 +491,7 @@ private struct OverlaySentences: View {
             .contentShape(Rectangle())
         }
         .accessibilityLabel(name)
-        .help(direction < 0 ? "이전 페이지 (↑)" : "다음 페이지 (↓)")
+        .help(directActive ? (direction < 0 ? "이전 페이지" : "다음 페이지") : (direction < 0 ? "이전 페이지 (↑)" : "다음 페이지 (↓)"))
         .disabled(sync.isSendingCommand || !(0..<pageCount).contains(target))
     }
 

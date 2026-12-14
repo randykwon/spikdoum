@@ -121,7 +121,7 @@ struct SlideCueControls: View {
                     Button("취소") { controller.redraw() }
                 }
             } else {
-                Text("← 이전 · → 다음 · Space 체크 · ⇧드래그 위치 이동")
+                Text("↑ 이전 · ↓ 다음 · Space 체크 · ⇧드래그 위치 이동")
                     .font(.caption).foregroundStyle(.mint)
             }
             HStack {

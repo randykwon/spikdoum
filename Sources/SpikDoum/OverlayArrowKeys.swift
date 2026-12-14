@@ -25,8 +25,8 @@ enum OverlayKeySet {
 
     func shortcuts(directActive: Bool) -> [OverlayShortcut] {
         switch self {
-        case .arrows: return directActive ? [.up, .down] : [.left, .right, .up, .down]
-        case .direct: return [.left, .right, .check, .shiftSpace]
+        case .arrows: return directActive ? [] : [.left, .right, .up, .down]
+        case .direct: return [.up, .down, .check, .shiftSpace]
         }
     }
 
@@ -66,7 +66,7 @@ struct OverlayArrowKeys: NSViewRepresentable {
         var slideShowApp: String?
         private var local: Any?
         private var handler: EventHandlerRef?
-        // Only one overlay owns horizontal arrows at a time, regardless of opening order.
+        // Direct presentation takes priority over floating page shortcuts.
         private static weak var direct: Coordinator?
         private static weak var floating: Coordinator?
         private var keys: [OverlayShortcut: EventHotKeyRef] = [:]
