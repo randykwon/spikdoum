@@ -128,7 +128,7 @@ struct PanelDragArea: NSViewRepresentable {
 private struct OverlayReader: View {
     @ObservedObject var model: AppModel
     @ObservedObject var sync: PPTSlideSyncMonitor
-    @ObservedObject var positions: CueReadingPositions
+    let positions: CueReadingPositions
     let direct: SlideCueOverlay
     let resetPage: () -> Void
     let openDirect: () -> Void
@@ -252,7 +252,7 @@ private struct OverlayReader: View {
             if let content {
                 let card = cards[page]
                 OverlaySentences(content: content, filter: filter, size: size, showKorean: showKorean,
-                                 position: positions.binding(session: model.selectedID, card: card.id, filter: filter),
+                                 positions: positions, position: positions.binding(session: model.selectedID, card: card.id, filter: filter),
                                  sync: sync, page: page, pageCount: cards.count, directActive: direct.visible && !direct.items.isEmpty) { target in
                     if sync.isEnabled && sync.autoSyncCueCardsToPPT && sync.connectedApp != nil {
                         sync.perform(.goToSlide(target + 1))
@@ -385,6 +385,7 @@ private struct OverlaySentences: View {
     let filter: CueCardLanguageFilter
     let size: CGFloat
     let showKorean: Bool
+    @ObservedObject var positions: CueReadingPositions
     @Binding var position: Int
     @ObservedObject var sync: PPTSlideSyncMonitor
     let page: Int

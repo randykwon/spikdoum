@@ -6,6 +6,8 @@ struct FocusedCueReader: View {
     let filter: CueCardLanguageFilter
     let coverage: CueCardCoverageSummary?
     let fontSize: CGFloat
+    // Subscribe here so a sentence step does not invalidate the whole presentation workspace.
+    @ObservedObject var positions: CueReadingPositions
     @Binding var position: Int
     let nextTitle: String?
     var overlayVisible = false

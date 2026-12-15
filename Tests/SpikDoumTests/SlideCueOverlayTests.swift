@@ -400,3 +400,18 @@ import Testing
     #expect(cues(cards[1]).map(\.koreanText) == ["환영합니다.", nil])
     #expect(cues(cards[2]).map(\.koreanText) == [nil])
 }
+
+@MainActor
+@Test func slideCueTipReusesHostAndResizesForBilingualText() {
+    _ = NSApplication.shared
+    let short = SlideCueTip(index: 0, item: SlideCueItem(id: "1", text: "Welcome.", hint: nil), width: 430)
+    let long = SlideCueTip(index: 1, item: SlideCueItem(id: "2", text: String(repeating: "A longer sentence. ", count: 10),
+        hint: nil, koreanText: "발표를 시작하겠습니다."), width: 430)
+    let host = short.host(reusing: nil)
+    let initial = host.fittingSize
+    let updated = long.host(reusing: host)
+    #expect(updated === host)
+    #expect(updated.rootView.index == 1)
+    #expect(updated.fittingSize.height > initial.height)
+    #expect(short.host(reusing: updated).fittingSize == initial)
+}

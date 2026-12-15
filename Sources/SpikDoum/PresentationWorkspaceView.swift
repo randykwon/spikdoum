@@ -21,7 +21,7 @@ struct PresentationWorkspaceView: View {
     @State private var holdCaptionList = false
     @State private var liveCaptionDragStart: Double? = nil
     @State private var focusedCueBlockID: String? = nil
-    @StateObject private var readingPositions = CueReadingPositions()
+    @State private var readingPositions = CueReadingPositions()
     @StateObject private var cueOverlay = PPTCueOverlay()
     @State private var directCues = SlideCueOverlay()
     @State private var showingCardReadabilityPopover = false
@@ -1644,7 +1644,7 @@ struct PresentationWorkspaceView: View {
                             let nextTitle: String? = cards.indices.contains(activeIndex + 1) ? cards[activeIndex + 1].title : nil
                             FocusedCueReader(content: formatted, filter: spokenFilter, coverage: coverage,
                                              fontSize: CGFloat(session.cueCardFontSize),
-                                             position: progress, nextTitle: nextTitle, overlayVisible: cueOverlay.visible,
+                                             positions: readingPositions, position: progress, nextTitle: nextTitle, overlayVisible: cueOverlay.visible,
                                              directVisible: directCues.visible && !directCues.items.isEmpty)
                                 .id(key)
                         } else {

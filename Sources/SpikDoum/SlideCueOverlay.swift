@@ -401,8 +401,9 @@ import Observation
             view.needsDisplay = true
             updateOpacity(number, hovering: false)
         }
-        restingPointer = NSEvent.mouseLocation
-        trackPointer(at: NSEvent.mouseLocation)
+        let point = NSEvent.mouseLocation
+        restingPointer = point
+        trackPointer(at: point)
         updateNextPageButton()
     }
 
@@ -656,14 +657,7 @@ import Observation
         } else { highlight?.orderOut(nil) }
         let width = min(430, frame.width - 16)
         let content = SlideCueTip(index: index, item: item, width: width)
-        let host: NSHostingView<SlideCueTip>
-        if let existing = tip?.contentView as? NSHostingView<SlideCueTip> {
-            host = existing
-            host.rootView = content
-            host.invalidateIntrinsicContentSize()
-        } else {
-            host = NSHostingView(rootView: content)
-        }
+        let host = content.host(reusing: tip?.contentView)
         let size = host.fittingSize
         let window = tip ?? panel(size: size)
         window.ignoresMouseEvents = true
@@ -681,6 +675,13 @@ struct SlideCueTip: View {
     let index: Int
     let item: SlideCueItem
     let width: CGFloat
+
+    func host(reusing view: NSView?) -> NSHostingView<Self> {
+        guard let host = view as? NSHostingView<Self> else { return NSHostingView(rootView: self) }
+        host.rootView = self
+        host.invalidateIntrinsicContentSize()
+        return host
+    }
 
     var body: some View {
         let sentenceSize: CGFloat = 20
