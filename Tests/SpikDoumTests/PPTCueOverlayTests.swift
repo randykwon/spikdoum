@@ -123,3 +123,21 @@ import Testing
     #expect(move(125, from: 4).page == nil)
     #expect(move(126, from: 0).page == nil)
 }
+
+@Test func directPointerRestoresOnlyOncePerShowAndPreservesManualOverride() {
+    var state = SlidePointerRestore()
+    #expect(!state.shouldRestore(showing: false, busy: false, canConfirmEnd: false))
+    #expect(!state.shouldRestore(showing: true, busy: true, canConfirmEnd: false))
+    #expect(state.shouldRestore(showing: true, busy: false, canConfirmEnd: false))
+    #expect(!state.shouldRestore(showing: true, busy: false, canConfirmEnd: false))
+    #expect(!state.shouldRestore(showing: false, busy: false, canConfirmEnd: false))
+    #expect(!state.shouldRestore(showing: true, busy: false, canConfirmEnd: false))
+    #expect(!state.shouldRestore(showing: false, busy: false, canConfirmEnd: true))
+    #expect(state.shouldRestore(showing: true, busy: false, canConfirmEnd: false))
+
+    let script = PPTSlideSyncMonitor.buildControlScript(for: .restorePointer)
+    #expect(script.contains("pointerMode is slide show pointer always hidden or pointerMode is slide show pointer none"))
+    #expect(script.contains("set pointer type of ssv to slide show pointer arrow"))
+    #expect(!script.contains("set pointer type of ssv to slide show pointer always hidden"))
+    #expect(!script.contains("go to slide"))
+}

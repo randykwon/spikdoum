@@ -587,6 +587,7 @@ enum PPTControlAction: Equatable, Sendable {
     case lastSlide
     case goToSlide(Int)
     case togglePointer
+    case restorePointer
     case toggleBlackScreen
     case toggleWhiteScreen
     case bringToFront
@@ -822,7 +823,10 @@ final class PPTSlideSyncMonitor: ObservableObject {
             self.isSendingCommand = false
             switch outcome {
             case .success(let snapshot):
-                if case .goToSlide(let requested) = action {
+                if action == .restorePointer {
+                    // A pointer adjustment must not change the current slide or import notes.
+                    self.pointerVisible = snapshot?.pointerVisible
+                } else if case .goToSlide(let requested) = action {
                     guard let snapshot else {
                         self.lastControlError = "이동한 페이지를 확인하지 못했습니다. PPT 연결을 확인하세요."
                         return
@@ -1288,6 +1292,17 @@ final class PPTSlideSyncMonitor: ObservableObject {
                 end tell
             """
 
+        case .restorePointer:
+            pptActionBlock = """
+                if (count of slide show windows) = 0 then return ""
+                set ssv to slide show view of slide show window 1
+                set pointerMode to pointer type of ssv
+                if pointerMode is slide show pointer always hidden or pointerMode is slide show pointer none then
+                    set pointer type of ssv to slide show pointer arrow
+                end if
+            """
+            keynoteActionBlock = "error \"POINTER_PPT_ONLY\""
+
         case .togglePointer:
             pptActionBlock = """
                 if (count of slide show windows) = 0 then error "SHOW_NOT_RUNNING"
@@ -1373,7 +1388,7 @@ final class PPTSlideSyncMonitor: ObservableObject {
 
     nonisolated private static func executeControlAction(_ action: PPTControlAction) async -> Result<PPTSlideSnapshot?, CloudFailure> {
         let apps = runningPresentationApps()
-        if action == .togglePointer && !apps.contains(.powerPoint) {
+        if (action == .togglePointer || action == .restorePointer) && !apps.contains(.powerPoint) {
             return .failure(CloudFailure(message: "포인터는 PowerPoint 슬라이드 쇼에서만 사용할 수 있습니다."))
         }
         guard let targetApp = apps.first else {

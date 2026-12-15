@@ -17,6 +17,22 @@ enum SlidePageMove {
     }
 }
 
+/// A deliberately hidden pointer must stay hidden for the rest of this show.
+struct SlidePointerRestore {
+    private var handled = false
+
+    mutating func shouldRestore(showing: Bool, busy: Bool, canConfirmEnd: Bool) -> Bool {
+        guard showing else {
+            // Without sync, re-scanning the same window briefly clears its ID.
+            if canConfirmEnd { handled = false }
+            return false
+        }
+        guard !handled, !busy else { return false }
+        handled = true
+        return true
+    }
+}
+
 struct SlideCueControls: View {
     let controller: SlideCueOverlay
     let positions: CueReadingPositions
@@ -25,6 +41,7 @@ struct SlideCueControls: View {
     @AppStorage("presentationCueCardLanguageFilterV1") private var language = CueCardLanguageFilter.all.rawValue
 
     @AppStorage(SlideCueAppearance.badgeKey) private var badgeTransparency = SlideCueAppearance.badgeDefault
+    @State private var pointerRestore = SlidePointerRestore()
     @State private var showAppearance = false
     @State private var confirmingReset = false
 
@@ -62,6 +79,18 @@ struct SlideCueControls: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .frame(height: 24)
                     .overlay(PanelDragArea())
+                if powerPointShow != nil {
+                    Button { sync.perform(.togglePointer) } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "cursorarrow")
+                            Text(sync.pointerVisible.map { $0 ? "ON" : "OFF" } ?? "포인터")
+                        }
+                        .foregroundStyle(sync.pointerVisible == false ? Color.orange : Color.mint)
+                    }
+                    .controlSize(.small)
+                    .disabled(sync.isSendingCommand)
+                    .help("PowerPoint 슬라이드 쇼 포인터 표시 또는 숨기기")
+                }
                 Button("투명도 설정", systemImage: "slider.horizontal.3") { showAppearance.toggle() }
                     .labelStyle(.iconOnly)
                     .help("번호 버튼과 문구 박스 투명도 설정")
@@ -201,6 +230,10 @@ struct SlideCueControls: View {
                 .allowsHitTesting(false)
             }
         }
+        .onChange(of: powerPointShow != nil, initial: true) { _, _ in restorePointerIfNeeded() }
+        .onChange(of: sync.isSendingCommand) { _, busy in
+            if !busy { restorePointerIfNeeded() }
+        }
         .onChange(of: badgeTransparency, initial: true) { _, value in
             controller.applyBadgeTransparency(value)
         }
@@ -213,6 +246,14 @@ struct SlideCueControls: View {
             else if filter == .all { filter = newPage.preferred.hasPrefix("ko") ? .korean : .english }
             controller.load(page: card.index, pageCount: newPage.count, items: SlideCueItem.items(card: card, content: content, filter: filter),
                             positions: positions, card: card.id, filter: filter)
+        }
+    }
+
+    private func restorePointerIfNeeded() {
+        guard controller.visible else { return }
+        let ended = sync.isEnabled && sync.connectedApp == PPTProviderApp.powerPoint.rawValue && !sync.isSlideShowRunning
+        if pointerRestore.shouldRestore(showing: powerPointShow != nil, busy: sync.isSendingCommand, canConfirmEnd: ended) {
+            sync.perform(.restorePointer)
         }
     }
 
