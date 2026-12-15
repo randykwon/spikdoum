@@ -126,14 +126,17 @@ import Testing
 
 @Test func directPointerRestoresOnlyOncePerShowAndPreservesManualOverride() {
     var state = SlidePointerRestore()
-    #expect(!state.shouldRestore(showing: false, busy: false, canConfirmEnd: false))
-    #expect(!state.shouldRestore(showing: true, busy: true, canConfirmEnd: false))
-    #expect(state.shouldRestore(showing: true, busy: false, canConfirmEnd: false))
-    #expect(!state.shouldRestore(showing: true, busy: false, canConfirmEnd: false))
-    #expect(!state.shouldRestore(showing: false, busy: false, canConfirmEnd: false))
-    #expect(!state.shouldRestore(showing: true, busy: false, canConfirmEnd: false))
-    #expect(!state.shouldRestore(showing: false, busy: false, canConfirmEnd: true))
-    #expect(state.shouldRestore(showing: true, busy: false, canConfirmEnd: false))
+    func check(showing: Bool, busy: Bool, canConfirmEnd: Bool) -> Bool {
+        state.shouldRestore(showing: showing, busy: busy, canConfirmEnd: canConfirmEnd)
+    }
+    #expect(!check(showing: false, busy: false, canConfirmEnd: false))
+    #expect(!check(showing: true, busy: true, canConfirmEnd: false))
+    #expect(check(showing: true, busy: false, canConfirmEnd: false))
+    #expect(!check(showing: true, busy: false, canConfirmEnd: false))
+    #expect(!check(showing: false, busy: false, canConfirmEnd: false))
+    #expect(!check(showing: true, busy: false, canConfirmEnd: false))
+    #expect(!check(showing: false, busy: false, canConfirmEnd: true))
+    #expect(check(showing: true, busy: false, canConfirmEnd: false))
 
     let script = PPTSlideSyncMonitor.buildControlScript(for: .restorePointer)
     #expect(script.contains("pointerMode is slide show pointer always hidden or pointerMode is slide show pointer none"))
