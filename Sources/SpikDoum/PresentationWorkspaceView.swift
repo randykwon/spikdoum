@@ -23,7 +23,7 @@ struct PresentationWorkspaceView: View {
     @State private var focusedCueBlockID: String? = nil
     @StateObject private var readingPositions = CueReadingPositions()
     @StateObject private var cueOverlay = PPTCueOverlay()
-    @StateObject private var directCues = SlideCueOverlay()
+    @State private var directCues = SlideCueOverlay()
     @State private var showingCardReadabilityPopover = false
     @AppStorage("presentationShowCardStripV1") private var showCardStrip = false
     @State private var showOnlyUnmentionedCues = false

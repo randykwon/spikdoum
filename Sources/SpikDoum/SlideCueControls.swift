@@ -18,7 +18,7 @@ enum SlidePageMove {
 }
 
 struct SlideCueControls: View {
-    @ObservedObject var controller: SlideCueOverlay
+    let controller: SlideCueOverlay
     let positions: CueReadingPositions
     @ObservedObject var model: AppModel
     @ObservedObject var sync: PPTSlideSyncMonitor

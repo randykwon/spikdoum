@@ -129,7 +129,7 @@ private struct OverlayReader: View {
     @ObservedObject var model: AppModel
     @ObservedObject var sync: PPTSlideSyncMonitor
     @ObservedObject var positions: CueReadingPositions
-    @ObservedObject var direct: SlideCueOverlay
+    let direct: SlideCueOverlay
     let resetPage: () -> Void
     let openDirect: () -> Void
     let openReferences: () -> Void

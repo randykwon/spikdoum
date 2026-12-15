@@ -2,41 +2,42 @@ import AppKit
 import Combine
 import SwiftUI
 import ScreenCaptureKit
+import Observation
 
 @MainActor
-final class SlideCueOverlay: ObservableObject {
-    @Published private(set) var visible = false
-    @Published private(set) var items: [SlideCueItem] = []
-    @Published private var recognition = SlideCueRecognition()
+@Observable final class SlideCueOverlay {
+    private(set) var visible = false
+    private(set) var items: [SlideCueItem] = []
+    private var recognition = SlideCueRecognition()
     var matches: [Int: SlideTextRegion] { recognition.matches }
-    @Published private(set) var status = "PowerPoint 창을 찾는 중…"
-    @Published private(set) var windows: [ShareableWindowInfo] = []
-    @Published private(set) var activeID: CGWindowID?
-    @Published private(set) var placing: Int?
-    private var readingPosition: Binding<Int>?
-    private var positionSubscription: AnyCancellable?
+    private(set) var status = "PowerPoint 창을 찾는 중…"
+    private(set) var windows: [ShareableWindowInfo] = []
+    private(set) var activeID: CGWindowID?
+    private(set) var placing: Int?
+    @ObservationIgnored private var readingPosition: Binding<Int>?
+    @ObservationIgnored private var positionSubscription: AnyCancellable?
     private var sharedPosition: Int? { readingPosition?.wrappedValue }
-    private var reviewing = false
-    @Published private(set) var current = 0 {
+    @ObservationIgnored private var reviewing = false
+    private(set) var current = 0 {
         didSet {
             if items.indices.contains(current), sharedPosition != current { readingPosition?.wrappedValue = current }
         }
     }
-    @Published private(set) var checked = Set<String>()
-    @Published private(set) var pins: [String: CGPoint] = [:]
-    @Published private(set) var manualScreen = false
-    private weak var model: AppModel?
-    private var control: NSPanel?
-    private var badges: [Int: NSPanel] = [:]
-    private var nextPagePanel: NSPanel?
-    private var pageCount = 0
-    private var tip: NSPanel?
-    private var highlight: NSPanel?
-    private var placement: NSPanel?
-    private var displayedTip: Int?
-    private var dragging: Int?
-    private var restingPointer: CGPoint?
-    private var badgeOpacity = SlideCueAppearance.opacity(SlideCueAppearance.badgeDefault)
+    private(set) var checked = Set<String>()
+    private(set) var pins: [String: CGPoint] = [:]
+    private(set) var manualScreen = false
+    @ObservationIgnored private weak var model: AppModel?
+    @ObservationIgnored private var control: NSPanel?
+    @ObservationIgnored private var badges: [Int: NSPanel] = [:]
+    @ObservationIgnored private var nextPagePanel: NSPanel?
+    @ObservationIgnored private var pageCount = 0
+    @ObservationIgnored private var tip: NSPanel?
+    @ObservationIgnored private var highlight: NSPanel?
+    @ObservationIgnored private var placement: NSPanel?
+    @ObservationIgnored private var displayedTip: Int?
+    @ObservationIgnored private var dragging: Int?
+    @ObservationIgnored private var restingPointer: CGPoint?
+    @ObservationIgnored private var badgeOpacity = SlideCueAppearance.opacity(SlideCueAppearance.badgeDefault)
 
     func applyBadgeTransparency(_ value: Int) {
         badgeOpacity = SlideCueAppearance.opacity(value)
@@ -48,15 +49,20 @@ final class SlideCueOverlay: ObservableObject {
     }
 
     private let completedAlpha: CGFloat = 0.22
-    private var lastControlFrame: CGRect = .zero
-    private var frame = CGRect.zero
-    private var pinnedWindow: CGWindowID?
-    private var scan: Task<Void, Never>?
-    private var watcher: Task<Void, Never>?
-    private var tracking: Task<Void, Never>?
-    private var hidden = false
-    private var generation = UUID()
-    private var currentPage = 0
+    @ObservationIgnored private var lastControlFrame: CGRect = .zero
+    @ObservationIgnored private var frame = CGRect.zero
+    @ObservationIgnored private var pinnedWindow: CGWindowID?
+    @ObservationIgnored private var scan: Task<Void, Never>?
+    @ObservationIgnored private var watcher: Task<Void, Never>?
+    @ObservationIgnored private var tracking: Task<Void, Never>?
+    @ObservationIgnored private var activationObserver: AnyCancellable?
+    @ObservationIgnored private var lastPointer: CGPoint?
+    @ObservationIgnored private var spareBadges: [NSPanel] = []
+    @ObservationIgnored private var targetWindow: SCWindow?
+    @ObservationIgnored private var loadedDeck: String?
+    @ObservationIgnored private var hidden = false
+    @ObservationIgnored private var generation = UUID()
+    @ObservationIgnored private var currentPage = 0
 
     func toggle(_ model: AppModel, positions: CueReadingPositions) {
         if visible { close(); return }
@@ -76,20 +82,61 @@ final class SlideCueOverlay: ObservableObject {
         }
         control = window
         window.orderFrontRegardless()
-        tracking = Task { [weak self] in
-            while !Task.isCancelled {
-                self?.trackPointer()
-                try? await Task.sleep(for: .milliseconds(90))
+        activationObserver = NSWorkspace.shared.notificationCenter
+            .publisher(for: NSWorkspace.didActivateApplicationNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.updateVisibility() }
+        updateVisibility()
+    }
+
+    private func updateVisibility() {
+        guard visible else { return }
+        let app = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        let shouldHide = app != Bundle.main.bundleIdentifier && app != PPTProviderApp.powerPoint.bundleIdentifier
+        if hidden != shouldHide {
+            hidden = shouldHide
+            redraw()
+        }
+        if hidden {
+            tracking?.cancel()
+            tracking = nil
+        } else if tracking == nil {
+            tracking = Task { [weak self] in
+                while !Task.isCancelled, let delay = self?.pollPointer() {
+                    try? await Task.sleep(for: .milliseconds(delay))
+                }
             }
         }
+    }
+
+    private func pollPointer() -> Int {
+        guard !hidden, !frame.isEmpty, placing == nil, dragging == nil else { return 180 }
+        if let control, lastControlFrame != control.frame, !control.inLiveResize {
+            redraw()
+            return 90
+        }
+        let point = NSEvent.mouseLocation
+        guard point != lastPointer else { return 90 }
+        trackPointer(at: point)
+        return 45
     }
 
     func close() {
         generation = UUID()
         watcher?.cancel()
         tracking?.cancel()
+        tracking = nil
+        activationObserver = nil
+        targetWindow = nil
+        loadedDeck = nil
         scan?.cancel()
         clearMarkers()
+        for badge in spareBadges { badge.close() }
+        spareBadges.removeAll()
+        tip?.close()
+        tip = nil
+        highlight?.close()
+        highlight = nil
         control?.saveFrame(usingName: "SlideCueControlsV1")
         control?.close()
         control = nil
@@ -122,12 +169,23 @@ final class SlideCueOverlay: ObservableObject {
     func load(page: Int, pageCount: Int = 0, items: [SlideCueItem], positions: CueReadingPositions,
               card: String? = nil, filter: CueCardLanguageFilter = .all) {
         guard visible, let session = model?.activePresentation else { return }
+        let sameDeck = loadedDeck == session.linkedDeckPath
+        loadedDeck = session.linkedDeckPath
         currentPage = page
         self.pageCount = pageCount
         pins = SlideCuePinStore(path: session.linkedDeckPath).restore(sessionPins: session.slideCuePins)
         checked = session.checkedSlideCues ?? []
         connect(items: items, positions: positions, session: model?.selectedID, card: card, filter: filter)
-        if manualScreen { redraw() } else { reload() }
+        if manualScreen {
+            redraw()
+        } else if sameDeck, let targetWindow, targetWindow.windowID == activeID {
+            // The window watcher continues to track moves and replacements across pages.
+            recognition = SlideCueRecognition()
+            recognize(targetWindow)
+            redraw()
+        } else {
+            reload()
+        }
     }
 
     func connect(items: [SlideCueItem], positions: CueReadingPositions, session: UUID?,
@@ -179,6 +237,7 @@ final class SlideCueOverlay: ObservableObject {
     private func resetTarget() {
         generation = UUID()
         watcher?.cancel()
+        targetWindow = nil
         scan?.cancel()
         activeID = nil
         frame = .zero
@@ -199,6 +258,7 @@ final class SlideCueOverlay: ObservableObject {
             scan?.cancel()
             clearMarkers()
             activeID = nil
+            targetWindow = nil
             recognition = SlideCueRecognition()
             frame = .zero
         }
@@ -224,6 +284,7 @@ final class SlideCueOverlay: ObservableObject {
             lostWindow("PPT 창 대기 중 · 수동 화면도 사용할 수 있습니다.")
             return
         }
+        targetWindow = target
         let nextFrame = SlidePinLayout.screenFrame(target.frame, primaryHeight: height)
         guard activeID != id || frame != nextFrame else { return }
         let needsScan = activeID != id || frame.size != nextFrame.size
@@ -238,6 +299,7 @@ final class SlideCueOverlay: ObservableObject {
 
     private func recognize(_ window: SCWindow) {
         scan?.cancel()
+        guard !items.isEmpty else { status = "발표 문장이 없습니다."; return }
         status = "슬라이드 문구 인식 중…"
         let scripts = items.map { [$0.text, $0.hint].compactMap { $0 }.joined(separator: " ") }
         let token = generation
@@ -321,7 +383,7 @@ final class SlideCueOverlay: ObservableObject {
                 current = Self.nextUnchecked(after: index, items: items, checked: checked) ?? index
             }
         }
-        model?.updatePresentation(saveImmediately: true) { $0.checkedSlideCues = checked }
+        model?.updatePresentation { $0.checkedSlideCues = checked }
         refreshSelection(previousRange: previousRange)
     }
 
@@ -340,7 +402,7 @@ final class SlideCueOverlay: ObservableObject {
             updateOpacity(number, hovering: false)
         }
         restingPointer = NSEvent.mouseLocation
-        dismissTip()
+        trackPointer(at: NSEvent.mouseLocation)
         updateNextPageButton()
     }
 
@@ -410,7 +472,11 @@ final class SlideCueOverlay: ObservableObject {
 
     private func clearMarkers() {
         removeNextPageButton()
-        for window in badges.values { window.close() }
+        for window in badges.values {
+            (window.contentView as? SlideBadgeView)?.current = false
+            window.orderOut(nil)
+            spareBadges.append(window)
+        }
         badges.removeAll()
         dismissTip()
         dragging = nil
@@ -463,11 +529,11 @@ final class SlideCueOverlay: ObservableObject {
         for index in visibleIndices {
             guard let rect = rects[index] else { continue }
             let item = items[index]
-            let badge = panel(size: rect.size)
+            let badge = spareBadges.popLast() ?? panel(size: rect.size)
             badge.setFrame(rect, display: false)
             let done = checked.contains(item.id)
             let progress = CGFloat(index) / CGFloat(max(1, items.count - 1))
-            let view = SlideBadgeView(frame: CGRect(origin: .zero, size: rect.size))
+            let view = badge.contentView as? SlideBadgeView ?? SlideBadgeView(frame: CGRect(origin: .zero, size: rect.size))
             view.click = { [weak self] in self?.check(index) }
             view.beginMove = { [weak self] in
                 self?.removeNextPageButton()
@@ -490,11 +556,13 @@ final class SlideCueOverlay: ObservableObject {
             view.current = index == current && (!done || reviewing)
             view.tint = NSColor(srgbRed: 0.02 + 0.42 * progress, green: 0.51 - 0.36 * progress,
                                 blue: 0.56 + 0.21 * progress, alpha: badgeOpacity)
-            badge.contentView = view
+            if badge.contentView !== view { badge.contentView = view }
+            view.needsDisplay = true
             badge.alphaValue = done && !view.current ? completedAlpha : 1
             badges[index] = badge
             badge.orderFrontRegardless()
         }
+        trackPointer(at: NSEvent.mouseLocation)
         updateNextPageButton()
     }
 
@@ -530,10 +598,9 @@ final class SlideCueOverlay: ObservableObject {
 
     private func dismissTip() {
         displayedTip = nil
-        highlight?.close()
-        highlight = nil
-        tip?.close()
-        tip = nil
+        lastPointer = nil
+        highlight?.orderOut(nil)
+        tip?.orderOut(nil)
     }
 
     private func updateOpacity(_ index: Int, hovering: Bool) {
@@ -551,19 +618,8 @@ final class SlideCueOverlay: ObservableObject {
         return current
     }
 
-    private func trackPointer() {
-        guard !frame.isEmpty else { return }
-        let app = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-        let shouldHide = app != Bundle.main.bundleIdentifier && app != PPTProviderApp.powerPoint.bundleIdentifier
-        if hidden != shouldHide {
-            hidden = shouldHide
-            redraw()
-        }
-        guard !hidden, placing == nil, dragging == nil else { return }
-        if let control, lastControlFrame != control.frame, !control.inLiveResize {
-            redraw()
-        }
-        let point = NSEvent.mouseLocation
+    private func trackPointer(at point: CGPoint) {
+        lastPointer = point
         let hit = badges.first(where: { $0.value.frame.contains(point) })?.key ??
             visibleIndices.first { i in
                 guard pins[items[i].id] == nil, let box = matches[i]?.box else { return false }
@@ -576,28 +632,59 @@ final class SlideCueOverlay: ObservableObject {
         let index = Self.tipIndex(current: current, preview: preview, items: items, checked: checked, reviewing: reviewing)
         if displayedTip == index { return }
         if let previous = displayedTip { updateOpacity(previous, hovering: false) }
-        dismissTip()
-        guard let index, let badge = badges[index], items.indices.contains(index) else { return }
+        guard let index, let badge = badges[index], items.indices.contains(index) else {
+            dismissTip()
+            lastPointer = point
+            return
+        }
         displayedTip = index
         updateOpacity(index, hovering: true)
         let item = items[index]
         if pins[item.id] == nil, let box = matches[index]?.box {
             let target = SlidePinLayout.textRect(box, in: frame).insetBy(dx: -3, dy: -3)
-            let outline = panel(size: target.size)
+            let outline = highlight ?? panel(size: target.size)
             outline.ignoresMouseEvents = true
             outline.setFrame(target, display: false)
-            let border = NSView(frame: CGRect(origin: .zero, size: target.size))
+            let border = outline.contentView ?? NSView(frame: CGRect(origin: .zero, size: target.size))
             border.wantsLayer = true
             border.layer?.borderWidth = 2
             border.layer?.borderColor = NSColor.systemTeal.cgColor
             border.layer?.cornerRadius = 5
-            outline.contentView = border
+            if outline.contentView !== border { outline.contentView = border }
             highlight = outline
             outline.orderFrontRegardless()
-        }
+        } else { highlight?.orderOut(nil) }
         let width = min(430, frame.width - 16)
+        let content = SlideCueTip(index: index, item: item, width: width)
+        let host: NSHostingView<SlideCueTip>
+        if let existing = tip?.contentView as? NSHostingView<SlideCueTip> {
+            host = existing
+            host.rootView = content
+            host.invalidateIntrinsicContentSize()
+        } else {
+            host = NSHostingView(rootView: content)
+        }
+        let size = host.fittingSize
+        let window = tip ?? panel(size: size)
+        window.ignoresMouseEvents = true
+        if window.contentView !== host { window.contentView = host }
+        if window.frame.size != size { window.setContentSize(size) }
+        let x = min(max(frame.minX, badge.frame.minX), frame.maxX - width)
+        let y = badge.frame.minY - size.height - 6
+        window.setFrameOrigin(CGPoint(x: x, y: y < frame.minY ? min(frame.maxY - size.height, badge.frame.maxY + 6) : y))
+        tip = window
+        window.orderFrontRegardless()
+    }
+}
+
+struct SlideCueTip: View {
+    let index: Int
+    let item: SlideCueItem
+    let width: CGFloat
+
+    var body: some View {
         let sentenceSize: CGFloat = 20
-        let content = VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 6) {
             Text("\(index + 1) · 클릭으로 체크 · ⇧ 드래그로 이동").font(.caption.bold()).foregroundStyle(.mint)
             Text(item.text).font(.system(size: sentenceSize, weight: .semibold))
             if let korean = item.koreanText {
@@ -615,16 +702,6 @@ final class SlideCueOverlay: ObservableObject {
         .fixedSize(horizontal: false, vertical: true)
         .shadow(color: .black.opacity(0.9), radius: 2, y: 1)
         .background(SlideCueTipBackground())
-        let host = NSHostingView(rootView: content)
-        let size = host.fittingSize
-        let window = panel(size: size)
-        window.ignoresMouseEvents = true
-        window.contentView = host
-        let x = min(max(frame.minX, badge.frame.minX), frame.maxX - width)
-        let y = badge.frame.minY - size.height - 6
-        window.setFrameOrigin(CGPoint(x: x, y: y < frame.minY ? min(frame.maxY - size.height, badge.frame.maxY + 6) : y))
-        tip = window
-        window.orderFrontRegardless()
     }
 }
 
